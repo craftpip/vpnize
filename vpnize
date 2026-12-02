@@ -1144,6 +1144,21 @@ COMPOSE_NAMES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-c
 NET_KEYS = ("networks", "hostname", "dns", "dns_search", "extra_hosts", "links", "mac_address", "domainname")
 
 
+HIDDEN_FILE = BASE / "hidden-apps.json"
+
+
+def load_hidden():
+    try:
+        return set(json.loads(HIDDEN_FILE.read_text()))
+    except (OSError, json.JSONDecodeError, TypeError):
+        return set()
+
+
+def save_hidden(names):
+    BASE.mkdir(parents=True, exist_ok=True)
+    HIDDEN_FILE.write_text(json.dumps(sorted(names), indent=2) + "\n")
+
+
 def load_apps():
     try:
         return json.loads(APPS_FILE.read_text())
@@ -1271,12 +1286,13 @@ def door_port_str(p):
     return f"{p['host']}{udp}" if p["target"] == p["host"] else f"{p['host']}→{p['target']}{udp}"
 
 
-def manual_apps(clients=None, cont=None):
+def manual_apps(clients=None, cont=None, hidden=False):
     """Compose projects using network_mode container:<vpn> in their own files (not attached by vpnize).
     -> [{project, dir, vpn (container name or None if gone), services, containers, states}]"""
     clients = discover() if clients is None else clients
     cont = all_containers() if cont is None else cont
     managed = {a["project"] for a in load_apps().values()}
+    skip = set() if hidden else load_hidden()
     ids = {o["Id"]: o["Name"].lstrip("/") for o in cont}
     vpns = {c.container for c in clients}
     out = {}
@@ -1286,7 +1302,7 @@ def manual_apps(clients=None, cont=None):
             lab = o["Config"].get("Labels") or {}
             name = o["Name"].lstrip("/")
             project = lab.get("com.docker.compose.project", name)
-            if project in managed:
+            if project in managed or project in skip:
                 continue
             a = out.setdefault(project, {"project": project, "vpn": vpn, "services": [], "containers": [], "states": [],
                                          "dir": lab.get("com.docker.compose.project.working_dir", "")})
@@ -1300,6 +1316,27 @@ def manual_apps(clients=None, cont=None):
 
 
 def cmd_apps(args, clients):
+    action, name = getattr(args, "action", None), getattr(args, "name", None)
+    if action in ("hide", "unhide"):
+        hidden = load_hidden()
+        known = {m["project"] for m in manual_apps(clients, hidden=True)}
+        if not name:
+            fail(f"which app? `vpnize apps {action} <name>`"
+                 + (f" (hidden: {', '.join(sorted(hidden))})" if action == "unhide" and hidden else ""))
+        if action == "hide":
+            if name not in known:
+                fail(f"no app '{name}' set up outside vpnize" + (
+                    " - apps attached by vpnize leave the list with `vpnize detach`" if any(
+                        a["project"] == name for a in load_apps().values()) else ""))
+            save_hidden(hidden | {name})
+            info(f"{name} hidden from the list (its containers are unchanged; `vpnize apps unhide {name}`)")
+        else:
+            if name not in hidden:
+                fail(f"{name} is not hidden" + (f" (hidden: {', '.join(sorted(hidden))})" if hidden else ""))
+            save_hidden(hidden - {name})
+            info(f"{name} shown again")
+        return
+    show_all = getattr(args, "all", False)
     apps = load_apps()
     byc = {c.container: c for c in clients}
     cont = all_containers()
@@ -1314,10 +1351,12 @@ def cmd_apps(args, clients):
         svc = " ".join(f"{sv}:{colour_state(states.get(sv, 'missing'))}" for sv in a["services"])
         rows.append([a["project"], f"{c.num} {c.name}" if c else red(a["vpn"] + " (gone)"), svc,
                      " ".join(a.get("ports", [])) or dim("-"), dim(path)])
-    for m in manual_apps(clients, cont):
+    hidden = load_hidden()
+    for m in manual_apps(clients, cont, hidden=show_all):
         c = byc.get(m["vpn"])
         door = " ".join(door_port_str(p) for d in m["doors"] for p in d["ports"])
-        rows.append([m["project"] + dim(" (manual)"), f"{c.num} {c.name}" if c else red("orphan"),
+        rows.append([m["project"] + dim(" (hidden)" if m["project"] in hidden else " (manual)"),
+                     f"{c.num} {c.name}" if c else red("orphan"),
                      " ".join(f"{sv}:{colour_state(st)}" for sv, st in zip(m["services"], m["states"])),
                      (door + dim(" (door)")) if door else dim("-"), dim(m["dir"] or "-")])
     if not rows:
@@ -1327,6 +1366,9 @@ def cmd_apps(args, clients):
     if any("(door)" in strip_ansi(r[3]) for r in rows):
         print(dim("(door) = published by a forwarder container on the VPN network: host port→port inside the VPN"))
     print(dim("(manual) = network_mode set in its own compose file; `vpnize attach <folder> <vpn>` takes it over"))
+    n = len(hidden & {m["project"] for m in manual_apps(clients, cont, hidden=True)})
+    if n and not show_all:
+        print(dim(f"{n} hidden - `vpnize apps --all` shows them, `vpnize apps unhide <name>` brings one back"))
 
 
 def plan_attach(folder, c, services, apps):
@@ -2511,7 +2553,11 @@ def main():
     p.add_argument("country", nargs="?")
     p.add_argument("--pf", action="store_true", help="only port-forwarding servers")
     add("deps", cmd_deps, "containers attached to each VPN")
-    sub.add_parser("apps", help="compose apps routed through VPNs").set_defaults(fn=cmd_apps)
+    p = sub.add_parser("apps", help="compose apps routed through VPNs: ls | hide | unhide")
+    p.add_argument("action", nargs="?", choices=["ls", "hide", "unhide"])
+    p.add_argument("name", nargs="?", help="hide/unhide: app (Compose project) name")
+    p.add_argument("--all", action="store_true", help="include hidden apps")
+    p.set_defaults(fn=cmd_apps)
     p = sub.add_parser("attach", help="vpnize a compose app: folder, container or project (or move it)")
     p.add_argument("folder", nargs="?", help="compose folder, container or project name (asked if omitted)")
     p.add_argument("vpn", nargs="?", help="VPN number/name (asked if omitted)")

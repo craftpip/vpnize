@@ -606,9 +606,18 @@ class App:
             rows = [(path, a["project"], a["vpn"]) for path, a in apps.items()]
             rows += [(key, m["project"], (m["vpn"] + " · set up in its own compose file") if m["vpn"]
                       else "VPN container gone · not connected") for key, m in manual.items()]
-            selected = self.ui.choose("Your applications", rows + [("__attach__", "Attach an application", "Route a Compose app through a VPN")])
+            hidden = self.api["load_hidden"]() & {m["project"] for m in self.api["manual_apps"](self.clients(), hidden=True)}
+            extra = [("__attach__", "Attach an application", "Route a Compose app through a VPN")]
+            if hidden:
+                extra.append(("__hidden__", f"Hidden applications ({len(hidden)})", "Show them in this list again"))
+            selected = self.ui.choose("Your applications", rows + extra)
             if selected is None:
                 return
+            if selected == "__hidden__":
+                name = self.ui.choose("Hidden applications", [(n, n, "Show in the list again") for n in sorted(hidden)])
+                if name:
+                    self.api["save_hidden"](self.api["load_hidden"]() - {name})
+                continue
             if selected == "__attach__":
                 self.form("Attach an application", ["attach"], verb="Attach application")
             elif selected in manual:
@@ -624,9 +633,10 @@ class App:
         door_ports = ", ".join(self.api["door_port_str"](p) for d in m.get("doors", []) for p in d["ports"])
         if door_ports:
             sub += f" · ports {door_ports} via {', '.join(d['door'] for d in m['doors'])}"
-        rows = [("restart", "Restart", ", ".join(names)), ("logs", "View logs", "")]
+        rows = ([("restart", "Restart", ", ".join(names))] if m["vpn"] else []) + [("logs", "View logs", "")]
         if m["dir"] and Path(m["dir"]).is_dir():
             rows.append(("adopt", "Manage with vpnize", "Preview, then attach its folder through vpnize"))
+        rows.append(("hide", "Remove from list", "Only hides it here; containers and files are not changed"))
         while True:
             selected = self.ui.choose(m["project"], rows, sub)
             if selected is None:
@@ -635,6 +645,9 @@ class App:
                 self.ui.external(lambda: subprocess.run(["docker", "restart", *names]).returncode)
             elif selected == "logs":
                 self.ui.external(lambda: [subprocess.run(["docker", "logs", "--tail", "60", n]) for n in names])
+            elif selected == "hide":
+                self.api["save_hidden"](self.api["load_hidden"]() | {m["project"]})
+                return
             elif selected == "adopt":
                 vpn = m["vpn"] or self.pick_vpn("Attach to which VPN?")
                 if not vpn:
