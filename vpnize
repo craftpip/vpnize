@@ -15,6 +15,7 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -2116,6 +2117,7 @@ UNIT_FILE = Path("/etc/systemd/system") / WG_UNIT
 
 
 def sudo(*cmd, input=None, check=True):
+    sys.stdout.flush()
     pre = [] if os.geteuid() == 0 else ["sudo"] + ([] if interactive() else ["-n"])
     r = subprocess.run(pre + [str(x) for x in cmd], input=input, text=True,
                        stdout=subprocess.DEVNULL if input is not None else None)
@@ -2125,6 +2127,8 @@ def sudo(*cmd, input=None, check=True):
 
 
 def systemctl_state(verb):
+    if not shutil.which("systemctl"):
+        return "no systemd"
     return subprocess.run(["systemctl", verb, WG_UNIT], capture_output=True, text=True).stdout.strip() or "unknown"
 
 
@@ -2148,6 +2152,7 @@ def wg_peers_online():
 def print_install_status():
     g = global_state()
     print(bold("data folder    ") + str(BASE))
+    print_requirements()
     print(bold("global command ") + (green(f"{GLOBAL_LINK} -> {SELF}") if g == "installed" else
           yellow(f"{GLOBAL_LINK} exists but is not this vpnize") if g == "other" else dim("not installed")))
     users = [p for p in (Path.home() / ".local/bin/vpnize", Path.home() / ".local/bin/vpn") if p.is_symlink()]
@@ -2161,10 +2166,92 @@ def print_install_status():
               ("" if wg_configured() else dim("  (WireGuard server not configured: vpnize wireguard create)")))
 
 
+# command -> (what for, group, {package manager: package}); group "wireguard" = only the WireGuard server
+IPROUTE = {"apt-get": "iproute2", "dnf": "iproute", "yum": "iproute", "pacman": "iproute2", "zypper": "iproute2", "apk": "iproute2"}
+REQUIREMENTS = {
+    "ip": ("network/subnet detection", "core", IPROUTE),
+    "ss": ("host port conflict checks", "core", IPROUTE),
+    "sudo": ("WireGuard server, install", "wireguard", {m: "sudo" for m in IPROUTE}),
+    "wg": ("WireGuard keys and server", "wireguard", {m: "wireguard-tools" for m in IPROUTE}),
+    "iptables": ("WireGuard routing and kill switch", "wireguard", {m: "iptables" for m in IPROUTE}),
+    "iptables-restore": ("WireGuard routing and kill switch", "wireguard", {m: "iptables" for m in IPROUTE}),
+    "nsenter": ("WireGuard gateways into VPN containers", "wireguard",
+                {**{m: "util-linux" for m in IPROUTE}, "apk": "util-linux-misc"}),
+    "qrencode": ("QR codes for phones (optional)", "wireguard", {**{m: "qrencode" for m in IPROUTE}, "apk": "libqrencode-tools"}),
+}
+PKG_INSTALL = {"apt-get": ["apt-get", "install", "-y"], "dnf": ["dnf", "install", "-y"], "yum": ["yum", "install", "-y"],
+               "pacman": ["pacman", "-S", "--needed", "--noconfirm"], "zypper": ["zypper", "--non-interactive", "install"],
+               "apk": ["apk", "add"]}
+DOCKER_DOCS = "https://docs.docker.com/engine/install/"
+
+
+def package_manager():
+    return next((m for m in PKG_INSTALL if shutil.which(m)), None)
+
+
+def docker_problem():
+    """None if Docker + Compose are usable by this user, else a hint."""
+    if not shutil.which("docker"):
+        return f"Docker is not installed: {DOCKER_DOCS}"
+    if run(["docker", "compose", "version"]).returncode:
+        return f"the Docker Compose plugin is missing (docker compose): {DOCKER_DOCS}"
+    p = run(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=20)
+    if p.returncode:
+        if "permission denied" in (p.stderr or "").lower():
+            return f"no access to Docker: sudo usermod -aG docker {os.environ.get('USER', '$USER')} (then log in again)"
+        return "the Docker daemon is not running: sudo systemctl start docker"
+    return None
+
+
+def missing_requirements(group):
+    return [c for c, (_, g, _) in REQUIREMENTS.items() if g == group and not shutil.which(c)]
+
+
+def print_requirements():
+    docker = docker_problem()
+    print(bold("docker         ") + (red(docker) if docker else green("ok")))
+    for group, label in (("core", "tools"), ("wireguard", "wireguard")):
+        miss = missing_requirements(group)
+        print(bold(f"{label:<15}") + (yellow("missing " + ", ".join(miss)) if miss else green("ok")))
+
+
+def install_requirements(args):
+    """Offer to install missing tools with the system package manager (Docker itself only gets a link)."""
+    docker = docker_problem()
+    if docker:
+        warn(docker)
+    mgr = package_manager()
+    for group, why in (("core", "used by vpnize"), ("wireguard", "needed only for the WireGuard server (vpnize wireguard)")):
+        miss = missing_requirements(group)
+        if not miss:
+            continue
+        for c in miss:
+            print(f"  {yellow('missing')} {c:<17} {dim(REQUIREMENTS[c][0])}")
+        if not mgr:
+            warn(f"no supported package manager found; install {', '.join(miss)} yourself")
+            continue
+        pkgs = list(dict.fromkeys(REQUIREMENTS[c][2][mgr] for c in miss))
+        wanted = args.deps or group == "core" or wg_configured()
+        if args.yes or not interactive():
+            if not wanted:
+                print(dim(f"  skipped ({why}); install with: vpnize install --deps"))
+                continue
+        elif not confirm(f"Install {' '.join(pkgs)} with {mgr}? ({why})", wanted):
+            print(dim(f"  skipped; later: sudo {' '.join(PKG_INSTALL[mgr] + pkgs)}"))
+            continue
+        if mgr == "apt-get":
+            sudo("apt-get", "update", "-qq", check=False)
+        sudo(*PKG_INSTALL[mgr], *pkgs)
+        still = [c for c in miss if not shutil.which(c)]
+        (warn if still else info)(f"still missing: {', '.join(still)}" if still else f"installed {' '.join(pkgs)}")
+
+
 def install_parts(args, verb):
     """Which parts to act on: flags, or ask for each when interactive."""
     if args.glob or args.service:
         return args.glob, args.service
+    if getattr(args, "deps", False):
+        return False, False
     if args.yes or not interactive():
         return True, True
     g = confirm(f"{verb} the global command ({GLOBAL_LINK})?", True)
@@ -2184,6 +2271,8 @@ def cmd_install(args, clients):
     if args.status:
         return print_install_status()
     remember_home()
+    if args.deps or not (args.glob or args.service):
+        install_requirements(args)
     do_global, do_service = install_parts(args, "Install")
     if do_global:
         g = global_state()
@@ -2197,6 +2286,8 @@ def cmd_install(args, clients):
     if do_service:
         if not wg_configured():
             warn("service skipped: the WireGuard server is not configured yet (vpnize wireguard create)")
+        elif not shutil.which("systemctl"):
+            warn("service skipped: this system does not use systemd")
         elif UNIT_FILE.exists():  # keep the existing unit (and the Python it was written with)
             if systemctl_state("is-enabled") != "enabled":
                 sudo("systemctl", "enable", WG_UNIT)
@@ -2273,7 +2364,7 @@ everyday:
   vpnize clone 1 -c Japan      copy a client
   vpnize rm 5                  delete a client (folder kept in .trash/)
   vpnize provider [add | key nordvpn | rm x]
-  vpnize install [--global|--service]   global command + WireGuard service (uninstall, --status)
+  vpnize install [--deps|--global|--service]   missing tools, global command, WireGuard service
 
 A VPN is its number (1, vpn1), a short name (nord1, proton1), a project/container
 name or a unique part of one. Numbers are fixed (VPN_NUMBER in each .env).
@@ -2385,6 +2476,11 @@ def main():
         p = sub.add_parser(name, help=h)
         p.add_argument("--global", dest="glob", action="store_true", help="only the global command (" + str(GLOBAL_LINK) + ")")
         p.add_argument("--service", action="store_true", help="only the systemd unit (" + WG_UNIT + ")")
+        if name == "install":
+            p.add_argument("--deps", action="store_true",
+                           help="only install missing tools (iproute2, wireguard-tools, iptables, util-linux, qrencode)")
+        else:
+            p.set_defaults(deps=False)
         p.add_argument("--status", action="store_true", help="show what is installed and exit")
         p.add_argument("-y", "--yes", action="store_true", help="do not ask")
         p.set_defaults(fn=cmd_install if name == "install" else cmd_uninstall)

@@ -13,7 +13,7 @@ vpnize rotate 1 -c japan   # new IP / country; attached apps are restarted for y
 
 ## Install
 
-Requirements: Linux, Python 3.8+ (standard library only), Docker with the Compose plugin, and `ss`/`ip` (iproute2). The WireGuard server feature also needs `sudo`, `wireguard-tools`, `iptables`, `nsenter` and optionally `qrencode`.
+Requirements: Linux, Python 3.8+ (standard library only) and [Docker](https://docs.docker.com/engine/install/) with the Compose plugin. `vpnize install` checks the rest and offers to install what is missing with apt, dnf, yum, pacman, zypper or apk: iproute2 (`ip`, `ss`) and, for the WireGuard server, `wireguard-tools`, `iptables`, `nsenter` (util-linux) and `qrencode` (optional). Docker itself is not installed for you; vpnize tells you if it is missing, stopped or not accessible.
 
 ```bash
 git clone https://github.com/craftpip/vpnize.git
@@ -23,6 +23,7 @@ cd vpnize
 
 | Command | Effect |
 | --- | --- |
+| `vpnize install --deps` | installs only the missing tools |
 | `vpnize install --global` | links `/usr/local/bin/vpnize` to this checkout, so it works for sudo, cron and every shell |
 | `vpnize install --service` | installs and starts `vpnize-wireguard.service` (only once a WireGuard server is configured) |
 | `vpnize uninstall [--global\|--service] [-y]` | removes them; the service warns when devices are connected |

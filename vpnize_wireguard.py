@@ -22,6 +22,13 @@ NAT_CHAIN = "VPNIZE-WG-NAT"
 RUNTIME = Path("/run/vpnize-wireguard-runtime.json")
 
 
+def require(*cmds):
+    import shutil
+    miss = [c for c in cmds if not shutil.which(c)]
+    if miss:
+        raise ValueError(f"missing {', '.join(miss)}; install with `vpnize install --deps`")
+
+
 def command(*args, check=True, input=None):
     p = subprocess.run(list(map(str, args)), input=input, text=True,
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
@@ -271,6 +278,7 @@ def client_command(args, base, api):
     elif action in ("show", "export"):
         text = profile(cfg, cfg["clients"][name])
         if args.qr:
+            require("qrencode")
             p = subprocess.run(["qrencode", "-t", "ANSIUTF8"], input=text, text=True)
             if p.returncode:
                 raise RuntimeError("qrencode failed")
@@ -367,6 +375,8 @@ def cli(args, api):
     base = api["BASE"]
     try:
         action = args.wg_action
+        if action in ("create", "up"):
+            require("sudo", "wg", "iptables", "iptables-restore", "nsenter")
         if action is None or (action == "client" and args.client_action is None):
             from vpnize_menu import run_menu
             run_menu(args._menu_parser, api, ["wireguard"] + (["client"] if action == "client" else []))
