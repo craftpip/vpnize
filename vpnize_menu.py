@@ -597,13 +597,45 @@ class App:
     def apps(self):
         while True:
             apps = self.api["load_apps"]()
-            selected = self.ui.choose("Your applications", [(path, a["project"], a["vpn"]) for path, a in apps.items()] + [("__attach__", "Attach an application", "Route a Compose app through a VPN")])
+            manual = {"manual:" + m["project"]: m for m in self.api["manual_apps"](self.clients())}
+            rows = [(path, a["project"], a["vpn"]) for path, a in apps.items()]
+            rows += [(key, m["project"], (m["vpn"] + " · set up in its own compose file") if m["vpn"]
+                      else "VPN container gone · not connected") for key, m in manual.items()]
+            selected = self.ui.choose("Your applications", rows + [("__attach__", "Attach an application", "Route a Compose app through a VPN")])
             if selected is None:
                 return
             if selected == "__attach__":
                 self.form("Attach an application", ["attach"], verb="Attach application")
+            elif selected in manual:
+                self.manual_application(manual[selected])
             else:
                 self.application(selected)
+
+    def manual_application(self, m):
+        """An app whose own compose file routes it through a VPN: restart, logs, or hand it to vpnize."""
+        names = m["containers"]
+        sub = (f"Routed through {m['vpn']} by its own compose file" if m["vpn"] else
+               "Its VPN container no longer exists; the app has no network until it is attached again")
+        rows = [("restart", "Restart", ", ".join(names)), ("logs", "View logs", "")]
+        if m["dir"] and Path(m["dir"]).is_dir():
+            rows.append(("adopt", "Manage with vpnize", "Preview, then attach its folder through vpnize"))
+        while True:
+            selected = self.ui.choose(m["project"], rows, sub)
+            if selected is None:
+                return
+            if selected == "restart":
+                self.ui.external(lambda: subprocess.run(["docker", "restart", *names]).returncode)
+            elif selected == "logs":
+                self.ui.external(lambda: [subprocess.run(["docker", "logs", "--tail", "60", n]) for n in names])
+            elif selected == "adopt":
+                vpn = m["vpn"] or self.pick_vpn("Attach to which VPN?")
+                if not vpn:
+                    continue
+                self.execute(["attach", m["dir"], vpn, "--dry-run"])
+                if self.ui.choose(f"Attach {m['project']} to {vpn} through vpnize?",
+                                  [("yes", "Attach", "Recreates the app's containers"), ("no", "Cancel", "")]) == "yes":
+                    self.execute(["attach", m["dir"], vpn])
+                    return
 
     def application(self, path):
         while True:
