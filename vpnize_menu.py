@@ -585,9 +585,14 @@ class App:
         while True:
             entries = self.api["get_ports"](c)
             rows = [(self.api["port_str"](p), self.api["port_str"](p), p.get("note", "")) for p in entries]
+            for d in self.api["vpn_doors"](self.clients()).get(c.container, []):
+                rows += [("__door__", self.api["door_port_str"](p), f"via {d['door']} · set by its own compose file")
+                         for p in d["ports"]]
             selected = self.ui.choose("Published ports", rows + [("__add__", "Publish a port", "Host port → application port")], c.container)
             if selected is None:
                 return
+            if selected == "__door__":
+                continue
             if selected == "__add__":
                 self.form("Publish a port", ["ports"], {"vpn": c.container, "action": "add"}, "Publish port", only={"ports", "note", "no_apply"})
             else:
@@ -616,6 +621,9 @@ class App:
         names = m["containers"]
         sub = (f"Routed through {m['vpn']} by its own compose file" if m["vpn"] else
                "Its VPN container no longer exists; the app has no network until it is attached again")
+        door_ports = ", ".join(self.api["door_port_str"](p) for d in m.get("doors", []) for p in d["ports"])
+        if door_ports:
+            sub += f" · ports {door_ports} via {', '.join(d['door'] for d in m['doors'])}"
         rows = [("restart", "Restart", ", ".join(names)), ("logs", "View logs", "")]
         if m["dir"] and Path(m["dir"]).is_dir():
             rows.append(("adopt", "Manage with vpnize", "Preview, then attach its folder through vpnize"))

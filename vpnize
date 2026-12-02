@@ -1050,6 +1050,7 @@ def cmd_ports(args, clients):
     if args.action in (None, "ls", "list"):
         targets = resolve(clients, args.vpn, allow_all=True)
         objs = inspect([c.container for c in targets])
+        doors = vpn_doors(clients)
         for c in targets:
             ents = get_ports(c)
             fw = firewall_ports(c)
@@ -1062,11 +1063,18 @@ def cmd_ports(args, clients):
                 flag = green("listening") if lis else (dim("nothing listening") if running else dim("stopped"))
                 warn_fw = "" if e["cont"] in fw else red("  not in firewall input!")
                 print(f"   {cyan(port_str(e)):24} {flag:28} {dim(e.get('note', ''))}{warn_fw}")
+            for d in doors.get(c.container, []):
+                print(dim(f"   via door {d['door']} ({d['project']}, {d['state']}) - managed by its own compose file:"))
+                for p in d["ports"]:
+                    lis = (p["target"], p["proto"]) in listen
+                    flag = (green("listening") if lis else dim("nothing listening")) if running and p["target"] else ""
+                    print(f"   {cyan(door_port_str(p)):24} {flag}")
+                    pub.add((p["target"], p["proto"]))
             extra = [x for x in listen if x not in pub and x[1] == "tcp"]
             if extra:
                 print(dim("   listening but not published: ") + ", ".join(
                     f"{p}" + ("/udp" if pr == "udp" else "") for p, pr in extra))
-            if not ents and not extra:
+            if not ents and not extra and not doors.get(c.container):
                 print(dim("   no published ports"))
         return
 
@@ -1206,6 +1214,63 @@ def app_containers(project):
     return inspect(out) if out else {}
 
 
+# "door": a forwarder container (socat, nginx, ...) that publishes host ports for an app inside a VPN.
+# It sits on the VPN's network (not inside it), belongs to the same Compose project as a container routed
+# through that VPN, and publishes host ports. Targets are read from socat-style commands when possible.
+FORWARD_RE = re.compile(r"\b(TCP|UDP)[46]?-LISTEN:(\d+)\S*\s+(?:TCP|UDP)[46]?:([^:\s]+):(\d+)", re.I)
+
+
+def vpn_doors(clients, cont=None):
+    """vpn container -> [{door, project, state, ports: [{host, proto, ip, door_port, target}]}]"""
+    cont = all_containers() if cont is None else cont
+    by_name = {o["Name"].lstrip("/"): o for o in cont}
+    deps = dependents_map(cont)
+    out = {}
+    for c in clients:
+        g = by_name.get(c.container)
+        if not g:
+            continue
+        nets = g["NetworkSettings"].get("Networks") or {}
+        names = {c.container, g["Id"][:12], g["Config"].get("Hostname", "")}
+        for n in nets.values():
+            names |= set(n.get("Aliases") or []) | set(n.get("DNSNames") or []) | {n.get("IPAddress", "")}
+        names.discard("")
+        projects = {(o["Config"].get("Labels") or {}).get("com.docker.compose.project") for o in deps.get(g["Id"], [])}
+        projects.discard(None)
+        for o in cont:
+            lab = o["Config"].get("Labels") or {}
+            bindings = o["HostConfig"].get("PortBindings") or {}
+            if (o["Id"] == g["Id"] or not bindings or lab.get("com.docker.compose.project") not in projects
+                    or o["HostConfig"].get("NetworkMode", "").startswith("container:")
+                    or not set(o["NetworkSettings"].get("Networks") or {}) & set(nets)):
+                continue
+            cmd = " ".join((o["Config"].get("Entrypoint") or []) + (o["Config"].get("Cmd") or []))
+            targets = {(int(m.group(2)), m.group(1).lower()): int(m.group(4))
+                       for m in FORWARD_RE.finditer(cmd) if m.group(3) in names}
+            ports, seen = [], set()
+            for key, binds in sorted(bindings.items(), key=lambda kv: int(kv[0].split("/")[0].split("-")[0])):
+                door_port, _, proto = key.partition("/")
+                for b in binds or []:
+                    hp = (b.get("HostPort") or "").split("-")[0]
+                    if not hp.isdigit() or (int(hp), proto) in seen:
+                        continue
+                    seen.add((int(hp), proto))
+                    dp = int(door_port.split("-")[0])
+                    ports.append({"host": int(hp), "proto": proto or "tcp", "ip": b.get("HostIp", ""),
+                                  "door_port": dp, "target": targets.get((dp, proto or "tcp"))})
+            out.setdefault(c.container, []).append({"door": o["Name"].lstrip("/"), "state": state_of(o),
+                                                    "project": lab.get("com.docker.compose.project"),
+                                                    "ports": ports})
+    return out
+
+
+def door_port_str(p):
+    udp = "/udp" if p["proto"] == "udp" else ""
+    if p["target"] is None:
+        return f"{p['host']}{udp}→?"
+    return f"{p['host']}{udp}" if p["target"] == p["host"] else f"{p['host']}→{p['target']}{udp}"
+
+
 def manual_apps(clients=None, cont=None):
     """Compose projects using network_mode container:<vpn> in their own files (not attached by vpnize).
     -> [{project, dir, vpn (container name or None if gone), services, containers, states}]"""
@@ -1228,6 +1293,9 @@ def manual_apps(clients=None, cont=None):
             a["services"].append(lab.get("com.docker.compose.service", name))
             a["containers"].append(name)
             a["states"].append(state_of(o))
+    doors = vpn_doors(clients, cont)
+    for a in out.values():
+        a["doors"] = [d for d in doors.get(a["vpn"], []) if d["project"] == a["project"]]
     return sorted(out.values(), key=lambda a: (a["vpn"] is None, a["project"]))
 
 
@@ -1248,13 +1316,16 @@ def cmd_apps(args, clients):
                      " ".join(a.get("ports", [])) or dim("-"), dim(path)])
     for m in manual_apps(clients, cont):
         c = byc.get(m["vpn"])
+        door = " ".join(door_port_str(p) for d in m["doors"] for p in d["ports"])
         rows.append([m["project"] + dim(" (manual)"), f"{c.num} {c.name}" if c else red("orphan"),
                      " ".join(f"{sv}:{colour_state(st)}" for sv, st in zip(m["services"], m["states"])),
-                     dim("-"), dim(m["dir"] or "-")])
+                     (door + dim(" (door)")) if door else dim("-"), dim(m["dir"] or "-")])
     if not rows:
         print(dim("no apps yet - `vpnize attach <compose-folder> <vpn>`"))
         return
     table(["APP", "VPN", "SERVICES", "PORTS", "FOLDER"], rows)
+    if any("(door)" in strip_ansi(r[3]) for r in rows):
+        print(dim("(door) = published by a forwarder container on the VPN network: host port→port inside the VPN"))
     print(dim("(manual) = network_mode set in its own compose file; `vpnize attach <folder> <vpn>` takes it over"))
 
 
@@ -1580,7 +1651,9 @@ def network_of(c, obj):
 
 def cmd_ls(args, clients):
     objs = inspect([c.container for c in clients])
-    deps = dependents_map(all_containers())
+    cont = all_containers()
+    deps = dependents_map(cont)
+    doors = vpn_doors(clients, cont)
     rows = []
     for c in clients:
         o = objs.get(c.container)
@@ -1589,7 +1662,9 @@ def cmd_ls(args, clients):
         rows.append([bold(c.num), c.name, PROVIDERS.get(c.provider, c.provider), c.country or "-",
                      c.hostname or dim("auto"), colour_state(state_of(o)),
                      f"{up}/{len(d)}" if d else dim("-"), cyan(network_of(c, o)),
-                     " ".join(port_str(p, short=True) for p in get_ports(c)) or dim("-")])
+                     (" ".join(port_str(p, short=True) for p in get_ports(c)) +
+                      (dim(f" +{n} via door") if (n := sum(len(d["ports"]) for d in doors.get(c.container, []))) else "")
+                      ).strip() or dim("-")])
     table(["#", "PROJECT", "PROVIDER", "COUNTRY", "SERVER", "STATE", "ATTACHED", "NETWORK", "PORTS"], rows)
     print(dim('route a container through a VPN: network_mode: "container:<PROJECT>"  ·  '
               "reach it from other containers: join NETWORK"))
