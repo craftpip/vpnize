@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+vpnize.local
+# data, if VPNIZE_HOME points here
+providers.json
+apps.json
+vpn-state.json
+vpn-inventory.md
+wireguard/
+gluetun-*/
+.trash/
+*.bak
+.env
