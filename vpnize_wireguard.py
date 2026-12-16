@@ -20,6 +20,12 @@ RETURN_CHAIN = "VPNIZE-WG-RETURN"
 DNS_CHAIN = "VPNIZE-WG-DNS"
 NAT_CHAIN = "VPNIZE-WG-NAT"
 RUNTIME = Path("/run/vpnize-wireguard-runtime.json")
+# Special per-device DNS value: the resolver inside the device's VPN container.
+VPN_DNS = "vpn"
+# Connection-mark bits that tag each device's connections with its settings generation.
+# When settings change, connections from an older generation are reset, so apps reconnect
+# on the new route instead of carrying on through the old one.
+CONN_MASK = 0x0F000000
 
 
 def require(*cmds):
@@ -93,7 +99,7 @@ def validate(cfg):
             raise ValueError("Choose lan, direct, or vpn mode; vpn mode needs a VPN assignment")
         if lan_enabled(peer) and not lans:
             raise ValueError("Configure home LAN subnets first: `vpnize wireguard config --lan-subnet CIDR`")
-        dns = client_dns(cfg, peer)
+        dns = effective_dns(cfg, peer)
         if dns:
             dns_ip = ipaddress.IPv4Address(dns)
             if mode == "lan" and not any(dns_ip in n for n in lans):
@@ -110,6 +116,22 @@ def client_dns(cfg, peer):
     if "dns" in peer:
         return peer["dns"]
     return None if peer.get("mode", "vpn") == "lan" else cfg["dns"]
+
+
+def effective_dns(cfg, peer):
+    """The resolver written to the profile. VPN DNS is reached by redirecting port 53, so the
+    profile keeps the server default (or the device default for LAN-only)."""
+    dns = client_dns(cfg, peer)
+    if dns == VPN_DNS:
+        return None if peer.get("mode", "vpn") == "lan" else cfg["dns"]
+    return dns
+
+
+def dns_label(cfg, peer):
+    dns = client_dns(cfg, peer)
+    if dns == VPN_DNS:
+        return "VPN's DNS" if peer.get("mode", "vpn") == "vpn" else f"VPN's DNS (inactive, using {effective_dns(cfg, peer) or 'device default'})"
+    return dns or "Device default"
 
 
 def allowed_ips(cfg, peer):
@@ -160,7 +182,7 @@ def root_read(path):
 def profile(cfg, peer):
     if not peer.get("private_key"):
         raise ValueError("This imported peer has no saved private key; retain its existing device profile")
-    dns = client_dns(cfg, peer)
+    dns = effective_dns(cfg, peer)
     return (f"[Interface]\nPrivateKey = {peer['private_key']}\nAddress = {peer['address']}/32\n"
             + (f"DNS = {dns}\n" if dns else "")
             + f"MTU = 1280\n\n[Peer]\nPublicKey = {cfg['public_key']}\n"
@@ -216,7 +238,7 @@ def client_command(args, base, api):
     if action == "ls":
         rows = [[n, p["address"], p.get("mode", "vpn"),
                  p.get("vpn", "-") if p.get("mode", "vpn") == "vpn" else "home" if p.get("mode") == "direct" else "-",
-                 "on" if lan_enabled(p) else "off", client_dns(cfg, p) or "device default"]
+                 "on" if lan_enabled(p) else "off", dns_label(cfg, p).lower() if client_dns(cfg, p) == VPN_DNS else client_dns(cfg, p) or "device default"]
                 for n, p in cfg["clients"].items()]
         api["table"](["CLIENT", "ADDRESS", "MODE", "EXIT", "LAN", "DNS"], rows)
         return
@@ -297,6 +319,8 @@ def client_command(args, base, api):
         if args.dns is not None:
             if args.dns == "auto":
                 p.pop("dns", None)
+            elif args.dns == VPN_DNS:
+                p["dns"] = VPN_DNS
             else:
                 p["dns"] = str(ipaddress.IPv4Address(args.dns))
     validate(cfg)
@@ -464,7 +488,7 @@ def add_parser(sub):
             cp.add_argument("--vpn", help="VPN number/name")
             cp.add_argument("--mode", choices=["lan", "direct", "vpn"])
             cp.add_argument("--lan", choices=["on", "off"], help="route home LAN through WireGuard, or bypass it locally")
-            cp.add_argument("--dns", help="custom DNS IPv4 address (e.g. Pi-hole); auto restores the default")
+            cp.add_argument("--dns", help="custom DNS IPv4 address (e.g. Pi-hole); vpn uses the VPN connection's own resolver; auto restores the default")
         if action in ("show", "export"):
             cp.add_argument("--qr", action="store_true", help="display profile as a QR code")
             cp.add_argument("--output", help="write profile to this file")
@@ -491,6 +515,7 @@ class Controller:
         self.last_conf = None
         self.last_policy = None
         self.lan_routes = {}
+        self.generations = {}
 
     def persist(self):
         private_write(RUNTIME, json.dumps({"links": self.links, "peers": self.peers,
@@ -541,6 +566,7 @@ class Controller:
         desired = {p["address"]: p for p in cfg["clients"].values()}
         # A permanent unreachable default prevents source rules falling through to main.
         for addr in set(self.peers) - set(desired):
+            self.generations.pop(addr + "/32", None)
             table = self.peers.pop(addr)
             command("ip", "rule", "del", "priority", str(table - 18000), "iif", INTERFACE,
                     "from", addr + "/32", "table", str(table), check=False)
@@ -579,6 +605,8 @@ class Controller:
                     "table", str(41900 + slot), check=False)
             command(*ns, "ip", "rule", "del", "priority", "91", "iif", "tun0", "to", link["subnet"],
                     "table", "main", check=False)
+            command(*ns, "ip", "rule", "del", "priority", "92", "from", link["gateway"], "to", link["subnet"],
+                    "table", "main", check=False)
             command(*ns, "ip", "route", "flush", "table", str(41900 + slot), check=False)
             for table, rule in link.get("rules", []):
                 ipt("-t", table, "-D", *rule, pid=pid, check=False)
@@ -601,7 +629,9 @@ class Controller:
         if (current and current["identity"] == identity
                 and not command("ip", "link", "show", current["host"], check=False).returncode
                 and not ipt("-C", "FORWARD", "-i", current["peer"], "-j", "VZWG" + str(slot),
-                            pid=pid, check=False).returncode):
+                            pid=pid, check=False).returncode
+                and not ipt("-C", "INPUT", "-i", current["peer"], "-s", current["subnet"], "-p", "udp",
+                            "--dport", "53", "-j", "ACCEPT", pid=pid, check=False).returncode):
             command("nsenter", "-t", str(pid), "-n", "ip", "route", "replace", "default", "dev", "tun0",
                     "metric", "10", "table", str(41900 + slot))
             return current
@@ -634,6 +664,8 @@ class Controller:
         command(*ns, "ip", "route", "replace", "default", "dev", "tun0", "metric", "10", "table", table)
         command(*ns, "ip", "rule", "add", "priority", "90", "iif", peer, "table", table)
         command(*ns, "ip", "rule", "add", "priority", "91", "iif", "tun0", "to", subnet, "table", "main")
+        # Replies from Gluetun's own resolver ("VPN's DNS") go back over the link, not into tun0.
+        command(*ns, "ip", "rule", "add", "priority", "92", "from", peer_ip, "to", subnet, "table", "main")
         # Only tun0 is permitted: disappearance of a provider route cannot use eth0.
         chain = "VZWG" + str(slot)
         ipt("-N", chain, pid=pid, check=False)
@@ -644,6 +676,9 @@ class Controller:
             ("filter", ("FORWARD", "-i", peer, "-j", chain)),
             ("filter", ("FORWARD", "-i", "tun0", "-o", peer, "-d", subnet, "-m", "conntrack",
                         "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT")),
+            # "VPN's DNS": devices query Gluetun's own resolver over this link.
+            ("filter", ("INPUT", "-i", peer, "-s", subnet, "-p", "udp", "--dport", "53", "-j", "ACCEPT")),
+            ("filter", ("INPUT", "-i", peer, "-s", subnet, "-p", "tcp", "--dport", "53", "-j", "ACCEPT")),
             ("nat", ("POSTROUTING", "-s", subnet, "-o", "tun0", "-j", "MASQUERADE")),
             ("mangle", ("FORWARD", "-i", peer, "-o", "tun0", "-p", "tcp", "--tcp-flags", "SYN,RST", "SYN",
                         "-j", "TCPMSS", "--clamp-mss-to-pmtu")),
@@ -656,8 +691,8 @@ class Controller:
         command("sysctl", "-q", "-w", f"net.ipv4.conf.{host}.rp_filter=0")
         return link
 
-    def reconcile(self, cfg):
-        policy = json.dumps({"clients": [{k: p.get(k) for k in ("address", "mode", "vpn", "lan_access", "dns")}
+    def reconcile(self, cfg, config_mtime=0):
+        policy = json.dumps({"clients": [{k: p.get(k) for k in ("address", "mode", "vpn", "lan_access", "dns", "reset")}
                                         for p in cfg["clients"].values()],
                              "dns": cfg["dns"], "lan": cfg.get("lan_subnets", [])}, sort_keys=True)
         if policy != self.last_policy:
@@ -695,6 +730,18 @@ class Controller:
                 command("ip", "route", "replace", "throw", subnet, "table", table)
             self.lan_routes[source] = local
             link = gateways.get(peer.get("vpn")) if mode == "vpn" else None
+            # Bump the device's generation when its settings change (or "Apply settings" sets
+            # reset); its older connections are then reset below and apps reconnect at once.
+            signature = json.dumps([mode, peer.get("vpn"), lan, peer.get("dns"), peer.get("reset"),
+                                    cfg["dns"], lans])
+            old = self.generations.get(source)
+            generation = 1 if old is None else old[1] if old[0] == signature else old[1] % 15 + 1
+            self.generations[source] = (signature, generation)
+            mark = f"{generation << 24:#x}/{CONN_MASK:#x}"
+            rules.append(f"-A {CHAIN} -s {source} -m conntrack --ctstate NEW -j CONNMARK --set-xmark {mark}")
+            rules.append(f"-A {CHAIN} -s {source} -p tcp -m connmark ! --mark {mark} -j REJECT --reject-with tcp-reset")
+            rules.append(f"-A {CHAIN} -s {source} -m connmark ! --mark {mark} -j REJECT --reject-with icmp-port-unreachable")
+            rules.append(f"-A {RETURN_CHAIN} -d {source} -m connmark ! --mark {mark} -j DROP")
             if link:
                 command("ip", "route", "replace", "default", "via", link["gateway"], "dev", link["host"],
                         "metric", "10", "table", table)
@@ -707,6 +754,10 @@ class Controller:
                     rules.append(f"-A {CHAIN} -s {source} -d {subnet} ! -o {INTERFACE} -j ACCEPT")
                     rules.append(f"-A {INPUT_CHAIN} -s {source} -d {subnet} -j ACCEPT")
                     rules.append(f"-A {RETURN_CHAIN} ! -i {INTERFACE} -s {subnet} -d {source} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")
+                    # Docker-published ports on a LAN host are DNATed to a container address
+                    # before FORWARD; match the original LAN destination so they stay reachable.
+                    rules.append(f"-A {CHAIN} -s {source} ! -o {INTERFACE} -m conntrack --ctstate DNAT --ctorigdst {subnet} -j ACCEPT")
+                    rules.append(f"-A {RETURN_CHAIN} ! -i {INTERFACE} -d {source} -m conntrack --ctstate ESTABLISHED,RELATED --ctorigdst {subnet} -j ACCEPT")
                     nat.append(f"-A {NAT_CHAIN} -s {source} -d {subnet} -j MASQUERADE")
                 else:
                     rules.append(f"-A {CHAIN} -s {source} -d {subnet} -j DROP")
@@ -719,12 +770,16 @@ class Controller:
                 rules.append(f"-A {RETURN_CHAIN} -i {egress} -d {source} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")
                 if mode == "direct":
                     nat.append(f"-A {NAT_CHAIN} -s {source} -o {egress} -j MASQUERADE")
-            dns = client_dns(cfg, peer)
+            dns = effective_dns(cfg, peer)
+            if client_dns(cfg, peer) == VPN_DNS and link:
+                dns = link["gateway"]
             if dns:
                 for proto in ("udp", "tcp"):
                     nat.append(f"-A {DNS_CHAIN} -s {source} -p {proto} --dport 53 -j DNAT --to-destination {dns}")
             ready = mode == "lan" or bool(egress)
             status[name] = {"address": peer["address"], "mode": mode, "lan": lan, "dns": dns,
+                            "dns_via_vpn": client_dns(cfg, peer) == VPN_DNS and bool(link),
+                            "generation": generation,
                             "vpn": peer.get("vpn") if mode == "vpn" else None,
                             "routing": "ready" if ready else "blocked (exit unavailable)"}
         for chain in (CHAIN, INPUT_CHAIN, RETURN_CHAIN):
@@ -733,7 +788,8 @@ class Controller:
         self.last_policy = policy
         # Status has no keys and is readable by the regular CLI user.
         path = self.base / "wireguard" / "status.json"
-        private_write(path, json.dumps({"updated": int(time.time()), "clients": status}, indent=2) + "\n")
+        private_write(path, json.dumps({"updated": int(time.time()), "config_mtime": config_mtime,
+                                         "clients": status}, indent=2) + "\n")
         os.chmod(path, 0o644)
 
     def cleanup(self):
@@ -770,8 +826,11 @@ def daemon(base):
         ctl.recover()
         cfg = load(base)
         ctl.setup(cfg)
+        config = Path(base) / "wireguard" / "config.json"
         while running:
-            ctl.reconcile(load(base))
+            # Recorded before loading, so the menu knows when a saved change is live.
+            stamp = config.stat().st_mtime
+            ctl.reconcile(load(base), stamp)
             time.sleep(2)
     finally:
         ctl.cleanup()

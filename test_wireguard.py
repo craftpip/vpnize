@@ -163,6 +163,48 @@ class WireGuardTests(unittest.TestCase):
             self.assertNotIn("-s 10.77.0.2/32 -o enp7s0 -j ACCEPT", restore)
             self.assertIn("--to-destination 10.10.1.106", restore)
 
+    def test_vpn_dns_keeps_profile_and_redirects_to_gateway_resolver(self):
+        cfg = self.config()
+        cfg["clients"]["phone"] = {"address": "10.77.0.2", "public_key": "public", "private_key": "k",
+                                   "vpn": "nord", "dns": wg.VPN_DNS}
+        cfg["gateways"] = {"nord": 1}
+        wg.validate(cfg)
+        self.assertIn("DNS = 1.1.1.1", wg.profile(cfg, cfg["clients"]["phone"]))
+        self.assertEqual(wg.dns_label(cfg, cfg["clients"]["phone"]), "VPN's DNS")
+        with tempfile.TemporaryDirectory() as base, patch.object(wg, "command") as cmd:
+            ctl = wg.Controller(base)
+            ctl.peers = {"10.77.0.2": 42000}
+            with patch.object(ctl, "peer_rules"), patch.object(ctl, "gateway", return_value={
+                    "host": "vzwh1", "gateway": "169.254.200.6"}):
+                ctl.reconcile(cfg)
+            restore = [c for c in cmd.call_args_list if c.args[0] == "iptables-restore"][-1].kwargs["input"]
+            self.assertIn("-s 10.77.0.2/32 -p udp --dport 53 -j DNAT --to-destination 169.254.200.6", restore)
+        # Outside VPN mode it falls back to the server default instead of failing.
+        cfg["clients"]["phone"]["mode"] = "direct"
+        self.assertIn("DNS = 1.1.1.1", wg.profile(cfg, cfg["clients"]["phone"]))
+
+    def test_settings_change_resets_only_older_connections(self):
+        cfg = self.config()
+        cfg["clients"]["phone"] = {"address": "10.77.0.2", "public_key": "public", "vpn": "nord"}
+        cfg["gateways"] = {"nord": 1}
+        def marks(ctl, cmd):
+            with patch.object(ctl, "peer_rules"), patch.object(ctl, "gateway", return_value={
+                    "host": "vzwh1", "gateway": "169.254.200.6"}):
+                ctl.reconcile(cfg)
+            restore = [c for c in cmd.call_args_list if c.args[0] == "iptables-restore"][-1].kwargs["input"]
+            return [l for l in restore.splitlines() if "connmark" in l or "CONNMARK" in l]
+        with tempfile.TemporaryDirectory() as base, patch.object(wg, "command") as cmd:
+            ctl = wg.Controller(base)
+            ctl.peers = {"10.77.0.2": 42000}
+            first = marks(ctl, cmd)
+            self.assertIn(f"-A {wg.CHAIN} -s 10.77.0.2/32 -m conntrack --ctstate NEW -j CONNMARK --set-xmark 0x1000000/0xf000000", first)
+            self.assertEqual(marks(ctl, cmd), first)          # no change: no reset
+            cfg["clients"]["phone"]["reset"] = 1.5            # "Apply settings"
+            second = marks(ctl, cmd)
+            self.assertIn(f"-A {wg.CHAIN} -s 10.77.0.2/32 -p tcp -m connmark ! --mark 0x2000000/0xf000000 -j REJECT --reject-with tcp-reset", second)
+            cfg["clients"]["phone"]["dns"] = "9.9.9.9"          # DNS change bumps it too
+            self.assertIn("0x3000000/0xf000000", marks(ctl, cmd)[0])
+
     def test_cli_parser(self):
         parser = argparse.ArgumentParser()
         wg.add_parser(parser.add_subparsers())

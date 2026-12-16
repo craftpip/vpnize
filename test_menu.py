@@ -36,6 +36,9 @@ class MenuTests(unittest.TestCase):
         self.cursor = patch.object(curses, "curs_set")
         self.color.start(); self.cursor.start()
         self.addCleanup(self.color.stop); self.addCleanup(self.cursor.stop)
+        # The WireGuard service is not running in tests; pretend it applied the change.
+        self.applied = patch.object(menu.App, "wait_applied", return_value={"routing": "ready"})
+        self.applied.start(); self.addCleanup(self.applied.stop)
 
     def cfg(self):
         return {"private_key": "server-secret", "public_key": "server-public", "endpoint": "vpn.example.test",
@@ -111,6 +114,52 @@ class MenuTests(unittest.TestCase):
             labels = [r[1] for r in ui.choose.call_args_list[0].args[1]]
             self.assertEqual(labels[:3], ["Internet exit", "Home LAN access", "DNS server"])
             self.assertNotIn("Run", labels)
+
+    def test_vpn_dns_and_apply_settings_from_device_page(self):
+        ui = SimpleNamespace(choose=Mock(side_effect=["dns", "vpn", "apply", None]), text=Mock(), notice="")
+        with tempfile.TemporaryDirectory() as base:
+            cfg = self.cfg(); wg.save(base, cfg); wg.write_exports(base, cfg)
+            before = (Path(base) / "wireguard/clients/phone.conf").read_text()
+            menu.App(ui, None, {"BASE": Path(base), "discover": self.clients}).device("phone")
+            saved = wg.load(base)["clients"]["phone"]
+            self.assertEqual(saved["dns"], wg.VPN_DNS)
+            self.assertIn("reset", saved)
+            ui.text.assert_not_called()
+            self.assertEqual((Path(base) / "wireguard/clients/phone.conf").read_text(), before)
+            rows = {r[0]: r[2] for r in ui.choose.call_args_list[2].args[1]}
+            self.assertEqual(rows["dns"], "VPN's DNS")
+            final = {r[0]: r[2] for r in ui.choose.call_args_list[3].args[1]}
+            self.assertTrue(final["apply"].startswith("✓ Applied"))
+
+    def test_wait_applied_requires_the_saved_config_to_be_loaded(self):
+        with tempfile.TemporaryDirectory() as base:
+            wg.save(base, self.cfg())
+            status = Path(base) / "wireguard/status.json"
+            app = menu.App(SimpleNamespace(), None, {"BASE": Path(base), "discover": self.clients})
+            self.applied.stop()
+            try:
+                status.write_text('{"config_mtime": 0, "clients": {"phone": {"routing": "ready"}}}')
+                self.assertIsNone(app.wait_applied("phone", timeout=0.3))
+                mtime = (Path(base) / "wireguard/config.json").stat().st_mtime
+                status.write_text('{"config_mtime": %r, "clients": {"phone": {"routing": "ready"}}}' % mtime)
+                self.assertEqual(app.wait_applied("phone", timeout=0.3), {"routing": "ready"})
+            finally:
+                self.applied.start()
+
+    def test_exit_picker_shows_live_vpn_status(self):
+        ui = SimpleNamespace(choose=Mock(side_effect=["exit", None, None]), notice="")
+        states = {"nord": {"State": {"Running": True, "Health": {"Status": "healthy"}}}}
+        api = {"BASE": None, "discover": self.clients, "inspect": lambda names: states,
+               "state_of": lambda o: "missing" if not o else "healthy",
+               "dexec": lambda name, cmd, timeout=25: "203.0.113.7"}
+        with tempfile.TemporaryDirectory() as base:
+            wg.save(base, self.cfg()); api["BASE"] = Path(base)
+            menu.App(ui, None, api).device("phone")
+            page = {r[0]: r[2] for r in ui.choose.call_args_list[0].args[1]}
+            self.assertTrue(page["exit"].endswith("● Up · 203.0.113.7"))
+            picker = {r[1]: r[2] for r in ui.choose.call_args_list[1].args[1]}
+            self.assertEqual(picker["VPN 1 · NordVPN · Japan"], "● Up · 203.0.113.7")
+            self.assertEqual(picker["VPN 4 · ProtonVPN · Switzerland"], "○ Not created")
 
     def test_cancelled_exit_selection_preserves_configuration(self):
         ui = SimpleNamespace(choose=Mock(side_effect=["exit", None, None]), notice="")

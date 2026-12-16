@@ -10,6 +10,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 
 
 def read_json(path, default):
@@ -41,6 +42,15 @@ def friendly_error(error):
     return text
 
 
+STATE_LABELS = {"healthy": "● Up", "running": "◐ Starting", "starting": "◐ Starting", "restarting": "◐ Restarting",
+                "unhealthy": "✗ Unhealthy", "missing": "○ Not created", "created": "○ Stopped",
+                "exited": "○ Stopped", "stopped": "○ Stopped", "dead": "✗ Dead", "paused": "○ Paused"}
+
+
+def state_label(state):
+    return STATE_LABELS.get(state, state or "status unknown")
+
+
 def exit_label(peer, clients):
     mode = peer.get("mode", "vpn")
     if mode == "lan":
@@ -51,12 +61,12 @@ def exit_label(peer, clients):
     return f"{provider_name(client.provider)} / {client.country}" if client else peer.get("vpn", "No VPN selected")
 
 
-def device_rows(peer, clients, cfg):
+def device_rows(peer, clients, cfg, applied=""):
     import vpnize_wireguard as wg
-    dns = wg.client_dns(cfg, peer)
     return [("exit", "Internet exit", exit_label(peer, clients)),
             ("lan", "Home LAN access", "On" if wg.lan_enabled(peer) else "Off"),
-            ("dns", "DNS server", dns or "Device default"),
+            ("dns", "DNS server", wg.dns_label(cfg, peer)),
+            ("apply", "Apply settings", applied or "Reconnect this device's open connections now"),
             (None, "DEVICE PROFILE", ""),
             ("qr" if peer.get("private_key") else None, "Show QR code", "Scan with WireGuard" if peer.get("private_key") else "Private key not imported"),
             ("export" if peer.get("private_key") else None, "Export profile", "Save a .conf file" if peer.get("private_key") else "Keep your existing profile"),
@@ -132,6 +142,13 @@ class Terminal:
         self.put(3, 3, "─" * max(0, width - 7), curses.A_DIM)
         self.put(height - 3, 3, self.notice, self.accent)
         self.put(height - 1, 3, "↑ ↓ move   Enter select   Esc back   / search   q quit/back", curses.A_DIM)
+
+    def busy(self, message):
+        """Show a progress message at once, while the next screen is not drawn yet."""
+        height, width = self.screen.getmaxyx()
+        self.put(height - 3, 3, " " * max(0, width - 5))
+        self.put(height - 3, 3, message, self.accent | curses.A_BOLD)
+        self.screen.refresh()
 
     def choose(self, title, rows, subtitle="", default=None):
         # Rows are (identity, human label, current value); None identities are headings.
@@ -322,6 +339,7 @@ class App:
     def __init__(self, ui, parser, api, runner=None):
         self.ui, self.parser, self.api = ui, parser, api
         self.base = Path(api["BASE"])
+        self.applied = {}
         self.runner = runner
 
     def clients(self):
@@ -337,6 +355,32 @@ class App:
         env = dict(os.environ, VPNIZE_TUI="1")
         code = self.ui.external(lambda: subprocess.run([sys.executable, str(Path(self.api["__file__"]).resolve()), *args], env=env).returncode)
         return 130 if code is None else code
+
+    def vpn_states(self, clients):
+        """Live Docker state of each VPN container: healthy, starting, exited, missing…"""
+        inspect, state_of = self.api.get("inspect"), self.api.get("state_of")
+        if not (inspect and state_of):
+            return {}
+        try:
+            found = inspect([c.container for c in clients])
+        except Exception:
+            return {}
+        return {c.container: state_of(found.get(c.container)) for c in clients}
+
+    def vpn_status(self, clients):
+        """Status text per VPN container: live state plus its current exit IP when up."""
+        states = self.vpn_states(clients)
+        dexec = self.api.get("dexec")
+        up = [c for c in clients if states.get(c.container) in ("healthy", "unhealthy")]
+        ips = {}
+        if dexec and up:
+            from concurrent.futures import ThreadPoolExecutor
+            # Gluetun records its public IP here; reading it is fast and needs no internet lookup.
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                found = pool.map(lambda c: dexec(c.container, "cat /tmp/gluetun/ip", timeout=5), up)
+                ips = {c.container: ip for c, ip in zip(up, found) if ip}
+        return {name: state_label(state) + (f" · {ips[name]}" if name in ips else "")
+                for name, state in states.items()}
 
     def pick_vpn(self, title="Internet exit", current=None):
         rows = [(c.container, f"{provider_name(c.provider)} · {c.country}", f"VPN {c.num} / {c.container}") for c in self.clients()]
@@ -463,12 +507,40 @@ class App:
                 if choice is not None:
                     values[selected] = choice
 
+    def wait_applied(self, name, timeout=8):
+        """Wait until the WireGuard service has applied the saved config (it reconciles every 2 s)."""
+        folder = Path(self.base) / "wireguard"
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                saved = (folder / "config.json").stat().st_mtime
+                status = json.loads((folder / "status.json").read_text())
+                if status.get("config_mtime", 0) >= saved:
+                    return status["clients"].get(name, {})
+            except (OSError, ValueError, KeyError):
+                pass
+            time.sleep(0.25)
+        return None
+
     def update_device(self, name, changes):
         try:
             needs_import = save_device(self.base, name, changes)
-            self.ui.notice = "Saved · re-import the updated device profile" if needs_import else "Saved · server routing updated; no profile re-import needed"
         except ValueError as e:
             self.ui.notice = friendly_error(e)
+            return
+        if hasattr(self.ui, "busy"):
+            self.ui.busy("Applying settings…")
+        status = self.wait_applied(name)
+        stamp = time.strftime("%H:%M:%S")
+        if status is None:
+            self.applied[name] = f"✗ Not applied ({stamp}): service not running"
+            self.ui.notice = "Saved · the WireGuard service is not running; it applies these settings when it starts"
+        elif status.get("routing") != "ready":
+            self.applied[name] = f"! Applied {stamp} · exit unavailable"
+            self.ui.notice = "Applied · but the internet exit is unavailable right now (traffic is blocked until it is back)"
+        else:
+            self.applied[name] = f"✓ Applied {stamp}"
+            self.ui.notice = f"✓ Applied at {stamp} · open connections were reset" + (" · re-import the updated device profile" if needs_import else "")
 
     def device(self, name):
         import vpnize_wireguard as wg
@@ -477,13 +549,22 @@ class App:
             if name not in cfg["clients"]:
                 return
             peer = cfg["clients"][name]
-            selected = self.ui.choose(name, device_rows(peer, self.clients(), cfg), f"WireGuard device · {peer['address']} · Enter a setting to change it")
+            clients = self.clients()
+            rows = device_rows(peer, clients, cfg, self.applied.get(name, ""))
+            if peer.get("mode", "vpn") == "vpn":
+                status = self.vpn_status([c for c in clients if c.container == peer.get("vpn")]).get(peer.get("vpn"))
+                if status:
+                    rows[0] = (rows[0][0], rows[0][1], f"{rows[0][2]} · {status}")
+            selected = self.ui.choose(name, rows, f"WireGuard device · {peer['address']} · Enter a setting to change it")
             if selected is None:
                 return
+            self.ui.notice = ""
             if selected == "exit":
                 choices = [(("lan", None), "Device internet", "WireGuard for home LAN only"),
                            (("direct", None), "Home internet", "Use this server's normal connection")]
-                choices += [(("vpn", c.container), f"{provider_name(c.provider)} · {c.country}", f"VPN {c.num} / {c.container}") for c in self.clients()]
+                status = self.vpn_status(clients)
+                choices += [(("vpn", c.container), f"VPN {c.num} · {provider_name(c.provider)} · {c.country}",
+                             status.get(c.container, f"VPN {c.num} / {c.container}")) for c in clients]
                 choice = self.ui.choose("Internet exit", choices, default=(peer.get("mode", "vpn"), peer.get("vpn") if peer.get("mode", "vpn") == "vpn" else None))
                 if choice:
                     mode, vpn = choice
@@ -497,20 +578,25 @@ class App:
                 else:
                     self.update_device(name, {"lan_access": not wg.lan_enabled(peer)})
             elif selected == "dns":
+                current = peer.get("dns")
                 choice = self.ui.choose("DNS server", [("auto", "Automatic", "Device DNS for LAN-only; server default otherwise"),
-                                                      ("custom", "Custom / Pi-hole", wg.client_dns(cfg, peer) or "Enter an IPv4 address")],
-                                        default="custom" if "dns" in peer else "auto")
+                                                      ("vpn", "VPN's DNS", "Encrypted resolver inside the VPN connection (needs a VPN internet exit)"),
+                                                      ("custom", "Custom / Pi-hole", current if current and current != wg.VPN_DNS else "Enter an IPv4 address")],
+                                        default="vpn" if current == wg.VPN_DNS else "custom" if current else "auto")
                 if choice:
-                    value = "auto" if choice == "auto" else self.ui.text("DNS server IPv4 address", wg.client_dns(cfg, peer) or "", check=lambda v: str(ipaddress.IPv4Address(v)))
+                    custom = current if current and current != wg.VPN_DNS else ""
+                    value = choice if choice in ("auto", "vpn") else self.ui.text("DNS server IPv4 address", custom, check=lambda v: str(ipaddress.IPv4Address(v)))
                     if value is not None:
                         changes = {"dns": value}
-                        on_lan = value != "auto" and any(ipaddress.ip_address(value) in ipaddress.ip_network(n) for n in cfg.get("lan_subnets", []))
+                        on_lan = value not in ("auto", "vpn") and any(ipaddress.ip_address(value) in ipaddress.ip_network(n) for n in cfg.get("lan_subnets", []))
                         if on_lan and not wg.lan_enabled(peer):
                             permit = self.ui.choose("Pi-hole needs home LAN access", [(True, "Enable LAN access", "Reach this DNS through your home network"), (False, "Cancel", "")])
                             if not permit:
                                 continue
                             changes["lan_access"] = True
                         self.update_device(name, changes)
+            elif selected == "apply":
+                self.update_device(name, {"reset": time.time()})
             elif selected == "qr":
                 text = wg.profile(cfg, peer)
                 self.ui.external(lambda: subprocess.run(["qrencode", "-t", "ANSIUTF8"], input=text, text=True))
@@ -735,10 +821,13 @@ class App:
             clients = self.clients()
             cfg = read_json(self.base / "wireguard/config.json", {})
             state = read_json(self.base / "vpn-state.json", {})
+            live = self.vpn_status(clients)
             rows = [(None, "YOUR DEVICES", "")]
             rows += [(("device", n), n, exit_label(p, clients)) for n, p in cfg.get("clients", {}).items()]
             rows += [(('devices', None), "Manage devices", "Add a phone or computer"), (None, "VPN CONNECTIONS", "")]
-            rows += [(("vpn", c.container), f"{provider_name(c.provider)} · {c.country}", f"VPN {c.num} · {state.get(c.name, {}).get('state', 'status not checked')}") for c in clients]
+            rows += [(("vpn", c.container), f"VPN {c.num} · {provider_name(c.provider)} · {c.country}",
+                      live[c.container] if c.container in live
+                      else state.get(c.name, {}).get('state', 'status not checked')) for c in clients]
             rows += [(('create', None), "Create VPN connection", ""), (None, "MANAGE", ""),
                      (("apps", None), "Applications", "Attach, move and update"), (("providers", None), "Provider accounts", ""),
                      (("server", None), "WireGuard server", "LAN, DNS and service settings"), (("tools", None), "Overview & tools", "")]
