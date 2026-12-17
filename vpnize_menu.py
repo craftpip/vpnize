@@ -2,6 +2,7 @@
 import argparse
 import copy
 import curses
+import functools
 import ipaddress
 import json
 import os
@@ -51,6 +52,11 @@ def state_label(state):
     return STATE_LABELS.get(state, state or "status unknown")
 
 
+def sorted_devices(cfg):
+    """(name, settings) of each WireGuard device, A to Z."""
+    return sorted(cfg.get("clients", {}).items(), key=lambda item: item[0].lower())
+
+
 def exit_label(peer, clients):
     mode = peer.get("mode", "vpn")
     if mode == "lan":
@@ -95,6 +101,7 @@ class Terminal:
     def __init__(self, screen):
         self.screen = screen
         self.positions = {}
+        self.trail = []  # titles of the open pages, outermost first; see page()
         self.notice = ""
         screen.keypad(True)
         curses.set_escdelay(25)
@@ -134,10 +141,25 @@ class Terminal:
                 self.screen.timeout(-1)
         return key
 
+    def breadcrumb(self, title, width):
+        """Draw the path to this screen: open pages dimmed, the current one highlighted."""
+        if self.trail and self.trail[-1] is None:
+            self.trail[-1] = title
+        parents = [t for t in self.trail if t]
+        if parents and parents[-1] == title:
+            parents.pop()
+        path = "".join(t + " › " for t in parents)
+        while parents and 3 + len(path) + len(title) > width - 2:
+            # Too narrow: drop the outermost pages first, the current one matters most.
+            parents.pop(0)
+            path = "… › " + "".join(t + " › " for t in parents)
+        self.put(1, 3, path, curses.A_DIM)
+        self.put(1, 3 + len(path), title, self.accent | curses.A_BOLD)
+
     def frame(self, title, subtitle=""):
         self.screen.erase()
         height, width = self.screen.getmaxyx()
-        self.put(1, 3, title, self.accent | curses.A_BOLD)
+        self.breadcrumb(title, width)
         self.put(2, 3, subtitle, curses.A_DIM)
         self.put(3, 3, "─" * max(0, width - 7), curses.A_DIM)
         self.put(height - 3, 3, self.notice, self.accent)
@@ -197,7 +219,11 @@ class Terminal:
             elif key in ("\x1b", "q", curses.KEY_LEFT):
                 return None
             elif key == "/":
+                depth = len(self.trail)
+                if self.trail[-1:] != [title]:
+                    self.trail.append(title)
                 query = self.text("Search", "")
+                del self.trail[depth:]
                 if query is not None:
                     rows = [r for r in all_rows if r[0] is not None and query.lower() in (r[1] + " " + r[2]).lower()] + [back] if query else all_rows + [back]
                     selectable = [i for i, r in enumerate(rows) if r[0] is not None]
@@ -335,6 +361,22 @@ def build_args(parser, values):
     return args
 
 
+def page(method):
+    """Mark an App method as a menu page. The first screen it shows names it in the breadcrumb."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        if not isinstance(getattr(self.ui, "trail", None), list):
+            self.ui.trail = []
+        trail = self.ui.trail
+        depth = len(trail)
+        trail.append(None)
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            del trail[depth:]
+    return wrapper
+
+
 class App:
     def __init__(self, ui, parser, api, runner=None):
         self.ui, self.parser, self.api = ui, parser, api
@@ -439,6 +481,7 @@ class App:
                 values["host"] = choice
                 values.pop("auto", None)
 
+    @page
     def form(self, title, prefix, fixed=None, verb="Save changes", only=None):
         parser = find_parser(self.parser, prefix)
         fixed = fixed or {}
@@ -542,6 +585,7 @@ class App:
             self.applied[name] = f"✓ Applied {stamp}"
             self.ui.notice = f"✓ Applied at {stamp} · open connections were reset" + (" · re-import the updated device profile" if needs_import else "")
 
+    @page
     def device(self, name):
         import vpnize_wireguard as wg
         while True:
@@ -610,6 +654,7 @@ class App:
                     self.execute(["wireguard", "client", "rm", name])
                     return
 
+    @page
     def devices(self, name=None):
         if name:
             return self.device(name)
@@ -619,7 +664,7 @@ class App:
             except ValueError:
                 self.form("Set up WireGuard", ["wireguard", "create"], verb="Create WireGuard server")
                 return
-            rows = [(n, n, exit_label(p, self.clients())) for n, p in cfg["clients"].items()]
+            rows = [(n, n, exit_label(p, self.clients())) for n, p in sorted_devices(cfg)]
             selected = self.ui.choose("Your devices", rows + [("__add__", "Add a device", "Phone, laptop or tablet")])
             if selected is None:
                 return
@@ -638,11 +683,13 @@ class App:
             else:
                 self.device(selected)
 
+    @page
     def vpn(self, container):
         while True:
             c = next((c for c in self.clients() if c.container == container), None)
             if not c:
                 return
+            self.ui.trail[-1] = None  # the title changes when the country does
             selected = self.ui.choose(f"{provider_name(c.provider)} · {c.country}", [
                 ("status", "Connection status", "Live IP and location"),
                 ("rotate", "Change IP / country", "Reconnect through another server"),
@@ -667,6 +714,7 @@ class App:
             else:
                 self.execute([selected, c.container] + (["--yes"] if selected == "down" else []))
 
+    @page
     def ports(self, c):
         while True:
             entries = self.api["get_ports"](c)
@@ -685,6 +733,7 @@ class App:
                 self.form("Remove published port", ["ports"], {"vpn": c.container, "action": "rm", "ports": [selected]}, "Remove port", only={"no_apply", "keep_firewall"})
             c = next((x for x in self.clients() if x.container == c.container), c)
 
+    @page
     def apps(self):
         while True:
             apps = self.api["load_apps"]()
@@ -711,6 +760,7 @@ class App:
             else:
                 self.application(selected)
 
+    @page
     def manual_application(self, m):
         """An app whose own compose file routes it through a VPN: restart, logs, or hand it to vpnize."""
         names = m["containers"]
@@ -744,6 +794,7 @@ class App:
                     self.execute(["attach", m["dir"], vpn])
                     return
 
+    @page
     def application(self, path):
         while True:
             app = self.api["load_apps"]().get(path)
@@ -765,6 +816,7 @@ class App:
             else:
                 self.execute(["app", path, selected])
 
+    @page
     def providers(self):
         while True:
             accounts = self.api["load_accounts"]()
@@ -776,12 +828,17 @@ class App:
                 if provider:
                     self.form("Add provider account", ["provider"], {"action": "add", "name": provider}, "Add account", only={"as_name"})
             else:
-                action = self.ui.choose(selected, [("create", "Create VPN connection", ""), ("key", "Update credentials", ""), ("rm", "Remove account", "")])
-                if action == "create":
-                    self.form("Create VPN connection", ["create"], {"account": selected}, "Create connection")
-                elif action:
-                    self.execute(["provider", action, selected])
+                self.provider_account(selected)
 
+    @page
+    def provider_account(self, name):
+        action = self.ui.choose(name, [("create", "Create VPN connection", ""), ("key", "Update credentials", ""), ("rm", "Remove account", "")])
+        if action == "create":
+            self.form("Create VPN connection", ["create"], {"account": name}, "Create connection")
+        elif action:
+            self.execute(["provider", action, name])
+
+    @page
     def server(self):
         import vpnize_wireguard as wg
         while True:
@@ -816,6 +873,7 @@ class App:
             else:
                 self.execute(["wireguard", selected])
 
+    @page
     def home(self):
         while True:
             clients = self.clients()
@@ -823,7 +881,7 @@ class App:
             state = read_json(self.base / "vpn-state.json", {})
             live = self.vpn_status(clients)
             rows = [(None, "YOUR DEVICES", "")]
-            rows += [(("device", n), n, exit_label(p, clients)) for n, p in cfg.get("clients", {}).items()]
+            rows += [(("device", n), n, exit_label(p, clients)) for n, p in sorted_devices(cfg)]
             rows += [(('devices', None), "Manage devices", "Add a phone or computer"), (None, "VPN CONNECTIONS", "")]
             rows += [(("vpn", c.container), f"VPN {c.num} · {provider_name(c.provider)} · {c.country}",
                       live[c.container] if c.container in live
@@ -843,15 +901,18 @@ class App:
                 elif action == "providers": self.providers()
                 elif action == "server": self.server()
                 elif action == "create": self.form("Create VPN connection", ["create"], verb="Create connection")
-                elif action == "tools":
-                    tool = self.ui.choose("Overview & tools", [("ls", "VPN overview", "Recorded configuration and container state"), ("status", "Refresh live VPN status", "Public IPs and exit locations"),
-                        ("rotate", "Rotate all running VPNs", ""), ("deps", "All connected applications", ""), ("apps", "Application overview", ""),
-                        ("help", "Command-line reference", ""), ("install", "Install", "Global vpnize command and WireGuard service"), ("uninstall", "Uninstall", "Remove the global command or service")])
-                    if tool:
-                        if tool == "rotate": self.form("Rotate all running VPNs", ["rotate"], {"vpn": "all"}, "Rotate connections")
-                        else: self.execute([tool])
+                elif action == "tools": self.tools()
             except (ValueError, OSError) as e:
                 self.ui.notice = friendly_error(e)
+
+    @page
+    def tools(self):
+        tool = self.ui.choose("Overview & tools", [("ls", "VPN overview", "Recorded configuration and container state"), ("status", "Refresh live VPN status", "Public IPs and exit locations"),
+            ("rotate", "Rotate all running VPNs", ""), ("deps", "All connected applications", ""), ("apps", "Application overview", ""),
+            ("help", "Command-line reference", ""), ("install", "Install", "Global vpnize command and WireGuard service"), ("uninstall", "Uninstall", "Remove the global command or service")])
+        if tool:
+            if tool == "rotate": self.form("Rotate all running VPNs", ["rotate"], {"vpn": "all"}, "Rotate connections")
+            else: self.execute([tool])
 
 
 def run_menu(parser, api, prefix=None, runner=None):

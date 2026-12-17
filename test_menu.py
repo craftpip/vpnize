@@ -235,6 +235,39 @@ class MenuTests(unittest.TestCase):
             self.assertIn(("create", None), [r[0] for r in home])
             self.assertIn("__add__", [r[0] for r in ui.choose.call_args_list[1].args[1]])
 
+    def test_breadcrumb_follows_pages_pickers_and_back(self):
+        # home > phone > Internet exit > search, then back out one level at a time
+        screen = Screen(["\n", "\n", "/", "\n", "q", "q", "q"])
+        with tempfile.TemporaryDirectory() as base:
+            wg.save(base, self.cfg())
+            ui = menu.Terminal(screen)
+            menu.App(ui, None, {"BASE": Path(base), "discover": self.clients}).home()
+        titles = [f.split("\n")[0].strip() for f in screen.frames]
+        self.assertEqual(titles, ["VPNize", "VPNize › phone", "VPNize › phone › Internet exit",
+                                  "VPNize › phone › Internet exit › Search", "VPNize › phone › Internet exit",
+                                  "VPNize › phone", "VPNize"])
+        self.assertEqual(ui.trail, [])
+
+    def test_devices_are_listed_alphabetically(self):
+        ui = SimpleNamespace(choose=Mock(return_value=None), notice="")
+        with tempfile.TemporaryDirectory() as base:
+            cfg = self.cfg()
+            for i, name in enumerate(("Tablet", "laptop"), 3):
+                cfg["clients"][name] = dict(cfg["clients"]["phone"], address=f"10.77.0.{i}", public_key=f"key-{i}")
+            wg.save(base, cfg)
+            app = menu.App(ui, None, {"BASE": Path(base), "discover": self.clients})
+            app.home(); app.devices()
+        home, devices = [c.args[1] for c in ui.choose.call_args_list]
+        self.assertEqual([r[1] for r in home if r[0] and r[0][0] == "device"], ["laptop", "phone", "Tablet"])
+        self.assertEqual([r[0] for r in devices], ["laptop", "phone", "Tablet", "__add__"])
+
+    def test_breadcrumb_drops_outer_pages_when_narrow(self):
+        screen = Screen(["\x1b"], width=40)
+        ui = menu.Terminal(screen)
+        ui.trail = ["VPNize", "a-rather-long-device-name"]
+        ui.choose("Internet exit", [("a", "A", "")])
+        self.assertEqual(screen.frames[0].split("\n")[0].strip(), "… › Internet exit")
+
 
 if __name__ == "__main__":
     unittest.main()

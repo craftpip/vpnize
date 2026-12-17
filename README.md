@@ -43,12 +43,12 @@ vpnize menu
 
 In a terminal, bare `vpnize` opens a full-screen, arrow-key interface built around **your devices and VPN connections**. The home screen lists devices with their current internet exits and VPNs with their recorded status. Select an object to manage it; applications, provider accounts, and WireGuard server settings have their own pages.
 
-Use **↑/↓** to move, **Enter** to open or change an item, **Esc** to go back, and **q** to leave a page. **/** searches a list; Page Up/Down work on long lists such as countries and servers. There are no numbered choices or command/flag pickers.
+Use **↑/↓** to move, **Enter** to open or change an item, **Esc** to go back, and **q** to leave a page. **/** searches a list; Page Up/Down work on long lists such as countries and servers. There are no numbered choices or command/flag pickers. The top line is a breadcrumb showing where you are, such as `VPNize › phone › Internet exit`.
 
 A device page shows its current settings directly:
 
 ```text
-phone
+VPNize › phone
 
   Internet exit      Home internet
   Home LAN access    On
