@@ -8,12 +8,12 @@ on:
 jobs:
   pypi:
     if: vars.PYPI_PUBLISH == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: pypi
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: pipx run build
       - uses: pypa/gh-action-pypi-publish@release/v1
