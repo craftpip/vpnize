@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vpnize"
+description = "Route Docker Compose apps and WireGuard devices through NordVPN or ProtonVPN, from one terminal menu"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Boniface Pereira" }]
+keywords = ["vpn", "wireguard", "gluetun", "nordvpn", "protonvpn", "docker", "docker-compose", "self-hosted"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console :: Curses",
+    "Intended Audience :: System Administrators",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Internet",
+    "Topic :: System :: Networking",
+]
+dynamic = ["version"]
+
+[project.urls]
+Homepage = "https://github.com/craftpip/vpnize"
+Issues = "https://github.com/craftpip/vpnize/issues"
+Changelog = "https://github.com/craftpip/vpnize/blob/main/CHANGELOG.md"
+
+[project.scripts]
+vpnize = "vpnize_cli:main"
+
+[tool.setuptools]
+py-modules = ["vpnize_cli", "vpnize_menu", "vpnize_wireguard"]
+
+[tool.setuptools.dynamic]
+version = { attr = "vpnize_cli.__version__" }

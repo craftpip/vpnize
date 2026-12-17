@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 class StatusTests(unittest.TestCase):
     def test_status_shows_assigned_wireguard_clients_and_none_for_unused_vpn(self):
-        fn = runpy.run_path(str(Path(__file__).with_name("vpnize")))["cmd_status"]
+        fn = runpy.run_path(str(Path(__file__).with_name("vpnize_cli.py")))["cmd_status"]
         clients = [SimpleNamespace(num=1, name="nord", container="nord", country="Japan", hostname=""),
                    SimpleNamespace(num=4, name="proton", container="proton", country="Switzerland", hostname="")]
         table = Mock()

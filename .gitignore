@@ -11,3 +11,8 @@ gluetun-*/
 .trash/
 *.bak
 .env
+# packaging
+build/
+dist/
+*.egg-info/
+.pytest_cache/

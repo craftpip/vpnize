@@ -57,6 +57,84 @@ def sorted_devices(cfg):
     return sorted(cfg.get("clients", {}).items(), key=lambda item: item[0].lower())
 
 
+INFO = "__info__"  # identity of read-only rows
+
+
+def size(count):
+    for unit in ("B", "KB", "MB", "GB"):
+        if count < 1024:
+            return f"{count:.0f} {unit}" if unit == "B" or count >= 100 else f"{count:.1f} {unit}"
+        count /= 1024
+    return f"{count:.2f} TB"
+
+
+def duration(seconds):
+    minutes = int(max(0, seconds)) // 60
+    if minutes < 1:
+        return f"{int(max(0, seconds))}s"
+    if minutes < 60:
+        return f"{minutes}m"
+    if minutes < 1440:
+        return f"{minutes // 60}h {minutes % 60}m"
+    return f"{minutes // 1440}d {minutes % 1440 // 60}h"
+
+
+def clock(stamp):
+    same_day = time.strftime("%F", time.localtime(stamp)) == time.strftime("%F")
+    return time.strftime("%H:%M" if same_day else "%d %b %H:%M", time.localtime(stamp))
+
+
+def live_devices(base):
+    """Connection records written by the WireGuard service, or None when it is not reporting."""
+    data = read_json(Path(base) / "wireguard/devices.json", {})
+    return data.get("clients", {}) if time.time() - data.get("updated", 0) < 30 else None
+
+
+def last_seen(d):
+    seen = max(d.get("last_data") or 0, d.get("handshake") or 0)
+    return f"Last seen {duration(time.time() - seen)} ago" if seen else "Never connected"
+
+
+def live_line(d):
+    """One device as a line of the live status table."""
+    if not d or not d["connected"]:
+        return "○ " + last_seen(d or {})
+    speed = f"↓ {size(d['down_rate'])}/s  ↑ {size(d['up_rate'])}/s" if d["down_rate"] or d["up_rate"] else "idle"
+    return (f"● {duration(time.time() - d['since']):<9}{size(d['down'] - d['start_down']):>9}"
+            f"{size(d['up'] - d['start_up']):>11}   {speed}")
+
+
+def home_line(d, label):
+    """Exit label with the connection state in front, when the service reports it."""
+    if d is None:
+        return label
+    return f"● {duration(time.time() - d['since'])} · {label}" if d["connected"] else f"○ {label}"
+
+
+def connection_rows(d):
+    """Read-only connection details for the device page."""
+    if not d:
+        return [(None, "CONNECTION", ""), (INFO, "Status", "No live data · the WireGuard service is not reporting")]
+    now = time.time()
+    rows = [(None, "CONNECTION", "")]
+    down, up = d["down"] - d["start_down"], d["up"] - d["start_up"]
+    if d["connected"]:
+        rows += [(INFO, "Status", f"● Connected for {duration(now - d['since'])} · since {clock(d['since'])}"),
+                 (INFO, "Speed now", f"↓ {size(d['down_rate'])}/s   ↑ {size(d['up_rate'])}/s"),
+                 (INFO, "This connection", f"↓ {size(down)}   ↑ {size(up)}")]
+        if d["last_data"]:
+            rows.append((INFO, "Last activity", f"{duration(now - d['last_data'])} ago"))
+    else:
+        rows.append((INFO, "Status", "○ Not connected · " + last_seen(d)))
+        if d["since"]:
+            ended = d["ended"] or d["since"]
+            rows.append((INFO, "Last connection", f"{clock(d['since'])} to {clock(ended)} · ↓ {size(down)}   ↑ {size(up)}"))
+    rows.append((INFO, "Total", f"↓ {size(d['down'])}   ↑ {size(d['up'])} · since {clock(d['first_tracked'])}"))
+    if d["endpoint"]:
+        rows.append((INFO, "Connected from" if d["connected"] else "Last address", d["endpoint"]))
+    return rows
+
+
 def exit_label(peer, clients):
     mode = peer.get("mode", "vpn")
     if mode == "lan":
@@ -133,8 +211,13 @@ class Terminal:
                     curses.unget_wch(prefix)
                     return "\x1b"
                 suffix = self.screen.get_wch() if prefix in ("[", "O") else None
-                return {"A": curses.KEY_UP, "B": curses.KEY_DOWN,
-                        "C": curses.KEY_RIGHT, "D": curses.KEY_LEFT}.get(suffix, "\x1b")
+                if isinstance(suffix, str) and suffix.isdigit():  # such as ESC [ 4 ~ for End
+                    while (more := self.screen.get_wch()) != "~":
+                        suffix += str(more)
+                    return {"1": curses.KEY_HOME, "7": curses.KEY_HOME, "4": curses.KEY_END, "8": curses.KEY_END,
+                            "3": curses.KEY_DC, "5": curses.KEY_PPAGE, "6": curses.KEY_NPAGE}.get(suffix, "")
+                return {"A": curses.KEY_UP, "B": curses.KEY_DOWN, "C": curses.KEY_RIGHT, "D": curses.KEY_LEFT,
+                        "H": curses.KEY_HOME, "F": curses.KEY_END}.get(suffix, "\x1b")
             except curses.error:
                 return "\x1b"
             finally:
@@ -172,12 +255,18 @@ class Terminal:
         self.put(height - 3, 3, message, self.accent | curses.A_BOLD)
         self.screen.refresh()
 
-    def choose(self, title, rows, subtitle="", default=None):
-        # Rows are (identity, human label, current value); None identities are headings.
+    def choose(self, title, rows, subtitle="", default=None, live=None):
+        # Rows are (identity, human label, current value); None identities are headings and
+        # INFO ones are read-only. live() returns fresh rows and is called every two seconds.
         all_rows = list(rows)
+        query = ""
         back = ("__back__", "Back" if title != "VPNize" else "Quit", "")
-        rows = all_rows + [back]
-        selectable = [i for i, row in enumerate(rows) if row[0] is not None]
+        def visible():
+            shown = [r for r in all_rows if r[0] not in (None, INFO)
+                     and query.lower() in (r[1] + " " + r[2]).lower()] if query else all_rows
+            shown = shown + [back]
+            return shown, [i for i, r in enumerate(shown) if r[0] not in (None, INFO)]
+        rows, selectable = visible()
         previous = default if default is not None else self.positions.get(title)
         index = next((i for i in selectable if rows[i][0] == previous), selectable[0])
         while True:
@@ -199,7 +288,20 @@ class Terminal:
             if len(rows) > count:
                 self.put(height - 4, 3, f"{index + 1} / {len(rows)}", curses.A_DIM)
             self.screen.refresh()
-            key = self.key()
+            if live:
+                self.screen.timeout(2000)
+            try:
+                key = self.key()
+            except curses.error:
+                if not live:
+                    raise
+                current, all_rows = rows[index][0], list(live())
+                rows, selectable = visible()
+                index = next((i for i in selectable if rows[i][0] == current), selectable[0])
+                continue
+            finally:
+                if live:
+                    self.screen.timeout(-1)
             pos = selectable.index(index)
             if key in (curses.KEY_UP, "k"):
                 index = selectable[(pos - 1) % len(selectable)]
@@ -222,11 +324,11 @@ class Terminal:
                 depth = len(self.trail)
                 if self.trail[-1:] != [title]:
                     self.trail.append(title)
-                query = self.text("Search", "")
+                answer = self.text("Search", "")
                 del self.trail[depth:]
-                if query is not None:
-                    rows = [r for r in all_rows if r[0] is not None and query.lower() in (r[1] + " " + r[2]).lower()] + [back] if query else all_rows + [back]
-                    selectable = [i for i, r in enumerate(rows) if r[0] is not None]
+                if answer is not None:
+                    query = answer
+                    rows, selectable = visible()
                     index = selectable[0]
 
     def text(self, title, value="", secret=False, check=None):
@@ -282,6 +384,39 @@ class Terminal:
         finally:
             curses.curs_set(0)
 
+    def view(self, title, text):
+        """Scrollable read-only text."""
+        source = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", line).expandtabs() for line in text.splitlines()] or ["(no output)"]
+        top = 0
+        while True:
+            self.frame(title)
+            height, width = self.screen.getmaxyx()
+            count, room = max(1, height - 8), max(10, width - 6)
+            lines = [line[i:i + room] for line in source for i in range(0, max(1, len(line)), room)]
+            last = max(0, len(lines) - count)
+            top = max(0, min(top, last))
+            for i, line in enumerate(lines[top:top + count]):
+                self.put(i + 5, 3, line)
+            self.put(height - 1, 3, " " * max(0, width - 5))
+            position = f"   {top + 1}-{min(len(lines), top + count)} of {len(lines)}" if last else ""
+            self.put(height - 1, 3, "↑ ↓ PgUp PgDn scroll   Esc back" + position, curses.A_DIM)
+            self.screen.refresh()
+            key = self.key()
+            if key in (curses.KEY_UP, "k"):
+                top -= 1
+            elif key in (curses.KEY_DOWN, "j"):
+                top += 1
+            elif key == curses.KEY_PPAGE:
+                top -= count
+            elif key in (curses.KEY_NPAGE, " "):
+                top += count
+            elif key == curses.KEY_HOME:
+                top = 0
+            elif key == curses.KEY_END:
+                top = last
+            elif key in ("\x1b", "q", "\n", "\r", curses.KEY_ENTER, curses.KEY_LEFT):
+                return
+
     def external(self, function):
         curses.def_prog_mode()
         curses.endwin()
@@ -332,6 +467,22 @@ LABELS = {"vpn": "VPN connection", "folder": "Application folder", "app": "Appli
           "follow": "Follow live logs", "endpoint": "Public hostname or IP", "port": "UDP port",
           "subnet": "WireGuard server address", "dns": "DNS server", "lan_subnet": "Home LAN networks",
           "import_config": "Import existing server", "clients_dir": "Existing client profiles"}
+
+
+VIEWS = {"ls": "VPN overview", "status": "Connection status", "deps": "Connected apps & devices",
+         "apps": "Application overview", "help": "Command-line reference", "countries": "Available countries",
+         "servers": "Servers", "logs": "Connection logs", "ip": "Public IP"}
+
+
+def view_title(args):
+    """Title for commands that only print something, which are shown inside the menu; else None."""
+    if args[0] == "app":
+        return {"status": "Status", "logs": "Application logs", "ip": "Internet IP"}.get(args[2])
+    if args[0] == "wireguard":
+        return "Server logs" if args[1:] == ["logs"] else None
+    if args[0] == "logs" and ("-f" in args or "--follow" in args):
+        return None  # runs until Ctrl+C
+    return VIEWS.get(args[0])
 
 
 def find_parser(parser, prefix):
@@ -395,7 +546,19 @@ class App:
         if self.runner:
             return self.runner(args)
         env = dict(os.environ, VPNIZE_TUI="1")
-        code = self.ui.external(lambda: subprocess.run([sys.executable, str(Path(self.api["__file__"]).resolve()), *args], env=env).returncode)
+        command = [sys.executable, str(Path(self.api["__file__"]).resolve()), *args]
+        title = view_title(args)
+        if args == ["wireguard", "logs"] and subprocess.run(["sudo", "-n", "true"], stdin=subprocess.DEVNULL,
+                                                           stderr=subprocess.DEVNULL).returncode:
+            title = None  # sudo has to ask for a password, which needs the terminal
+        if title:
+            self.ui.busy("Loading…")
+            width = self.ui.screen.getmaxyx()[1]
+            p = subprocess.run(command, env=dict(env, NO_COLOR="1", COLUMNS=str(width - 6)), stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+            self.ui.view(title, p.stdout)
+            return p.returncode
+        code = self.ui.external(lambda: subprocess.run(command, env=env).returncode)
         return 130 if code is None else code
 
     def vpn_states(self, clients):
@@ -594,12 +757,14 @@ class App:
                 return
             peer = cfg["clients"][name]
             clients = self.clients()
-            rows = device_rows(peer, clients, cfg, self.applied.get(name, ""))
+            settings = device_rows(peer, clients, cfg, self.applied.get(name, ""))
             if peer.get("mode", "vpn") == "vpn":
                 status = self.vpn_status([c for c in clients if c.container == peer.get("vpn")]).get(peer.get("vpn"))
                 if status:
-                    rows[0] = (rows[0][0], rows[0][1], f"{rows[0][2]} · {status}")
-            selected = self.ui.choose(name, rows, f"WireGuard device · {peer['address']} · Enter a setting to change it")
+                    settings[0] = (settings[0][0], settings[0][1], f"{settings[0][2]} · {status}")
+            def rows():
+                return settings + connection_rows((live_devices(self.base) or {}).get(name))
+            selected = self.ui.choose(name, rows(), f"WireGuard device · {peer['address']} · Enter a setting to change it", live=rows)
             if selected is None:
                 return
             self.ui.notice = ""
@@ -664,8 +829,12 @@ class App:
             except ValueError:
                 self.form("Set up WireGuard", ["wireguard", "create"], verb="Create WireGuard server")
                 return
-            rows = [(n, n, exit_label(p, self.clients())) for n, p in sorted_devices(cfg)]
-            selected = self.ui.choose("Your devices", rows + [("__add__", "Add a device", "Phone, laptop or tablet")])
+            clients = self.clients()
+            def rows():
+                live = live_devices(self.base) or {}
+                return [(n, n, home_line(live.get(n), exit_label(p, clients))) for n, p in sorted_devices(cfg)] + [
+                    ("__add__", "Add a device", "Phone, laptop or tablet")]
+            selected = self.ui.choose("Your devices", rows(), live=rows)
             if selected is None:
                 return
             if selected == "__add__":
@@ -682,6 +851,22 @@ class App:
                             self.device(name)
             else:
                 self.device(selected)
+
+    @page
+    def live_status(self):
+        """Every device with its connection time and traffic, refreshed while open."""
+        while True:
+            cfg = self.cfg()
+            def rows():
+                live = live_devices(self.base)
+                if live is None:
+                    return [(INFO, "No live data", "The WireGuard service is not reporting; start or restart it")]
+                return [(None, "DEVICE", f"{'CONNECTED':<11}{'DOWNLOAD':>9}{'UPLOAD':>11}   SPEED NOW")] + [
+                    (n, n, live_line(live.get(n))) for n, _ in sorted_devices(cfg)]
+            selected = self.ui.choose("Live status", rows(), "Traffic of the current connection · updates every 2 seconds · Enter for details", live=rows)
+            if selected is None:
+                return
+            self.device(selected)
 
     @page
     def vpn(self, container):
@@ -780,7 +965,10 @@ class App:
             if selected == "restart":
                 self.ui.external(lambda: subprocess.run(["docker", "restart", *names]).returncode)
             elif selected == "logs":
-                self.ui.external(lambda: [subprocess.run(["docker", "logs", "--tail", "60", n]) for n in names])
+                self.ui.busy("Loading…")
+                self.ui.view("Application logs", "\n\n".join(f"== {n} ==\n" + subprocess.run(
+                    ["docker", "logs", "--tail", "60", n], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    text=True, errors="replace").stdout for n in names))
             elif selected == "hide":
                 self.api["save_hidden"](self.api["load_hidden"]() | {m["project"]})
                 return
@@ -849,12 +1037,14 @@ class App:
                 return
             selected = self.ui.choose("WireGuard server", [("devices", "Devices", f"{len(cfg['clients'])} configured"),
                 ("dns", "Default DNS", cfg["dns"]), ("lan", "Home LAN networks", ", ".join(cfg.get("lan_subnets", [])) or "Not set"),
-                ("status", "Server status", "Handshakes and routing"), ("up", "Start server", "Enable at boot"),
+                ("status", "Live status", "Connected devices, time, traffic and speed"), ("up", "Start server", "Enable at boot"),
                 ("down", "Stop server", "Disable autostart"), ("logs", "Server logs", "")], f"{cfg['endpoint']}:{cfg['port']}")
             if selected is None:
                 return
             if selected == "devices":
                 self.devices()
+            elif selected == "status":
+                self.live_status()
             elif selected in ("dns", "lan"):
                 value = self.ui.text("Default DNS IPv4 address" if selected == "dns" else "Home LAN networks (space-separated)", cfg["dns"] if selected == "dns" else " ".join(cfg.get("lan_subnets", [])))
                 if value:
@@ -880,16 +1070,25 @@ class App:
             cfg = read_json(self.base / "wireguard/config.json", {})
             state = read_json(self.base / "vpn-state.json", {})
             live = self.vpn_status(clients)
-            rows = [(None, "YOUR DEVICES", "")]
-            rows += [(("device", n), n, exit_label(p, clients)) for n, p in sorted_devices(cfg)]
-            rows += [(('devices', None), "Manage devices", "Add a phone or computer"), (None, "VPN CONNECTIONS", "")]
+            def device_list():
+                peers = sorted_devices(cfg)
+                online = live_devices(self.base)
+                top = [(None, "YOUR DEVICES", "")]
+                top += [(("device", n), n, home_line((online or {}).get(n), exit_label(p, clients))) for n, p in peers]
+                if peers:
+                    count = sum(1 for n, _ in peers if (online or {}).get(n, {}).get("connected"))
+                    top.append((("live", None), "Live status", "Not available" if online is None
+                                else f"{count} of {len(peers)} connected · time, traffic and speed"))
+                return top
+            rows = [(('devices', None), "Manage devices", "Add a phone or computer"), (None, "VPN CONNECTIONS", "")]
             rows += [(("vpn", c.container), f"VPN {c.num} · {provider_name(c.provider)} · {c.country}",
                       live[c.container] if c.container in live
                       else state.get(c.name, {}).get('state', 'status not checked')) for c in clients]
             rows += [(('create', None), "Create VPN connection", ""), (None, "MANAGE", ""),
                      (("apps", None), "Applications", "Attach, move and update"), (("providers", None), "Provider accounts", ""),
                      (("server", None), "WireGuard server", "LAN, DNS and service settings"), (("tools", None), "Overview & tools", "")]
-            selected = self.ui.choose("VPNize", rows, "Your devices and their internet connections · settings open with Enter")
+            selected = self.ui.choose("VPNize", device_list() + rows, "Your devices and their internet connections · settings open with Enter",
+                                      live=lambda: device_list() + rows)
             if selected is None:
                 return
             action, value = selected
@@ -897,6 +1096,7 @@ class App:
                 if action == "device": self.device(value)
                 elif action == "vpn": self.vpn(value)
                 elif action == "devices": self.devices()
+                elif action == "live": self.live_status()
                 elif action == "apps": self.apps()
                 elif action == "providers": self.providers()
                 elif action == "server": self.server()

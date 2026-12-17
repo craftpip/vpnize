@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 430" role="img" aria-labelledby="t d" font-family="system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
+<title id="t">How vpnize connects devices and containers</title>
+<desc id="d">Phones and computers connect over WireGuard to your Linux server. Each device and each Docker Compose app is assigned to a Gluetun VPN container, which connects to NordVPN or Proton VPN and on to the internet.</desc>
+<defs><marker id="dev" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#0969da"/></marker><marker id="app" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#9a6700"/></marker><marker id="vpn" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#1a7f37"/></marker></defs>
+<rect width="1100" height="430" rx="12" fill="#ffffff"/>
+<rect x="236" y="44" width="500" height="322" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-dasharray="5 4"/>
+<text x="96" y="76" font-size="13" font-weight="600" fill="#59636e" text-anchor="middle">Your devices</text>
+<text x="486" y="74" font-size="13" font-weight="600" fill="#59636e" text-anchor="middle">Your Linux server, managed by vpnize</text>
+<text x="836" y="76" font-size="13" font-weight="600" fill="#59636e" text-anchor="middle">VPN provider</text>
+<rect x="22" y="98" width="148" height="42" rx="8" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="96.0" y="124.0" font-size="14.5" font-weight="600" fill="#1f2328" text-anchor="middle">Phone</text>
+<path d="M170 119C216.0 119 216.0 140 260 140" fill="none" stroke="#0969da" stroke-width="2" marker-end="url(#dev)"/>
+<rect x="22" y="156" width="148" height="42" rx="8" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="96.0" y="182.0" font-size="14.5" font-weight="600" fill="#1f2328" text-anchor="middle">Laptop</text>
+<path d="M170 177C216.0 177 216.0 140 260 140" fill="none" stroke="#0969da" stroke-width="2" marker-end="url(#dev)"/>
+<rect x="22" y="214" width="148" height="42" rx="8" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="96.0" y="240.0" font-size="14.5" font-weight="600" fill="#1f2328" text-anchor="middle">Tablet</text>
+<path d="M170 235C216.0 235 216.0 140 260 140" fill="none" stroke="#0969da" stroke-width="2" marker-end="url(#dev)"/>
+<rect x="262" y="102" width="172" height="76" rx="8" fill="#ffffff" stroke="#0969da" stroke-width="1.5"/>
+<text x="348.0" y="136.0" font-size="14.5" font-weight="600" fill="#1f2328" text-anchor="middle">WireGuard server</text>
+<text x="348.0" y="155.0" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="middle">one profile per device</text>
+<rect x="262" y="246" width="172" height="88" rx="8" fill="#ffffff" stroke="#9a6700" stroke-width="1.5"/>
+<text x="348.0" y="277.0" font-size="14.5" font-weight="600" fill="#1f2328" text-anchor="middle">Docker Compose apps</text>
+<text x="348.0" y="296.0" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="middle">original compose</text>
+<text x="348.0" y="315.0" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="middle">files stay unchanged</text>
+<rect x="532" y="102" width="180" height="76" rx="8" fill="#ffffff" stroke="#1a7f37" stroke-width="1.5"/>
+<text x="622.0" y="136.0" font-size="14.5" font-weight="600" fill="#1f2328" text-anchor="middle">VPN 1</text>
+<text x="622.0" y="155.0" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="middle">Gluetun · NordVPN</text>
+<rect x="532" y="252" width="180" height="76" rx="8" fill="#ffffff" stroke="#1a7f37" stroke-width="1.5"/>
+<text x="622.0" y="286.0" font-size="14.5" font-weight="600" fill="#1f2328" text-anchor="middle">VPN 2</text>
+<text x="622.0" y="305.0" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="middle">Gluetun · Proton VPN</text>
+<path d="M434 132C483.0 132 483.0 128 530 128" fill="none" stroke="#0969da" stroke-width="2" marker-end="url(#dev)"/>
+<path d="M434 152C483.0 152 483.0 272 530 272" fill="none" stroke="#0969da" stroke-width="2" marker-end="url(#dev)"/>
+<path d="M434 280C483.0 280 483.0 154 530 154" fill="none" stroke="#9a6700" stroke-width="2" marker-end="url(#app)"/>
+<path d="M434 302C483.0 302 483.0 302 530 302" fill="none" stroke="#9a6700" stroke-width="2" marker-end="url(#app)"/>
+<rect x="766" y="102" width="140" height="76" rx="8" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="836.0" y="136.0" font-size="14.5" font-weight="600" fill="#1f2328" text-anchor="middle">NordVPN</text>
+<text x="836.0" y="155.0" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="middle">Japan</text>
+<rect x="766" y="252" width="140" height="76" rx="8" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="836.0" y="286.0" font-size="14.5" font-weight="600" fill="#1f2328" text-anchor="middle">Proton VPN</text>
+<text x="836.0" y="305.0" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="middle">Switzerland</text>
+<path d="M712 140C739.0 140 739.0 140 764 140" fill="none" stroke="#1a7f37" stroke-width="2" marker-end="url(#vpn)"/>
+<path d="M712 290C739.0 290 739.0 290 764 290" fill="none" stroke="#1a7f37" stroke-width="2" marker-end="url(#vpn)"/>
+<rect x="966" y="183" width="112" height="64" rx="8" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="1022.0" y="220.0" font-size="14.5" font-weight="600" fill="#1f2328" text-anchor="middle">Internet</text>
+<path d="M906 140C936.0 140 936.0 203 964 203" fill="none" stroke="#1a7f37" stroke-width="2" marker-end="url(#vpn)"/>
+<path d="M906 290C936.0 290 936.0 227 964 227" fill="none" stroke="#1a7f37" stroke-width="2" marker-end="url(#vpn)"/>
+<path d="M60 398h26" stroke="#0969da" stroke-width="3"/>
+<text x="94" y="402" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="start">Device traffic (WireGuard)</text>
+<path d="M300 398h26" stroke="#9a6700" stroke-width="3"/>
+<text x="334" y="402" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="start">Container traffic</text>
+<path d="M480 398h26" stroke="#1a7f37" stroke-width="3"/>
+<text x="514" y="402" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="start">Encrypted VPN tunnel</text>
+<text x="1078" y="402" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="end">If a VPN goes down, its traffic is blocked, not leaked</text>
+</svg>

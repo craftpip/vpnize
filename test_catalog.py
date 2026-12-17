@@ -11,7 +11,7 @@ import vpnize_menu as menu
 class CatalogTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.module = runpy.run_path(str(Path(__file__).with_name("vpnize")))
+        cls.module = runpy.run_path(str(Path(__file__).with_name("vpnize_cli.py")))
 
     def test_empty_country_filter_is_reported_without_a_traceback(self):
         fn = self.module["cmd_countries"]

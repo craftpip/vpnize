@@ -261,6 +261,63 @@ class MenuTests(unittest.TestCase):
         self.assertEqual([r[1] for r in home if r[0] and r[0][0] == "device"], ["laptop", "phone", "Tablet"])
         self.assertEqual([r[0] for r in devices], ["laptop", "phone", "Tablet", "__add__"])
 
+    def test_read_only_commands_stay_in_the_menu(self):
+        for args in (["status", "nord"], ["logs", "nord", "-n", "50"], ["app", "/a", "ip"], ["wireguard", "logs"], ["help"]):
+            self.assertIsNotNone(menu.view_title(args), args)
+        for args in (["logs", "nord", "--follow"], ["rotate", "nord"], ["app", "/a", "update"], ["wireguard", "up"],
+                     ["wireguard", "client", "rm", "x"], ["edit", "nord"], ["install"]):
+            self.assertIsNone(menu.view_title(args), args)
+
+    def test_view_scrolls_and_strips_colors(self):
+        screen = Screen([curses.KEY_END, "q"], height=12)
+        menu.Terminal(screen).view("Logs", "\n".join(f"\x1b[32mline {i}\x1b[0m" for i in range(1, 11)))
+        self.assertIn("   line 1\n", screen.frames[0])
+        self.assertIn("1-4 of 10", screen.frames[0])
+        self.assertIn("line 10", screen.frames[1])
+        self.assertNotIn("\x1b", screen.frames[0])
+
+    def test_home_and_end_sequences_are_not_taken_for_escape(self):
+        for sequence, key in (("\x1b[4~", curses.KEY_END), ("\x1b[1~", curses.KEY_HOME), ("\x1bOF", curses.KEY_END),
+                              ("\x1b[5~", curses.KEY_PPAGE), ("\x1b[A", curses.KEY_UP), ("\x1b", "\x1b")):
+            self.assertEqual(menu.Terminal(Screen(sequence)).key(), key, sequence)
+
+    def test_view_wraps_long_lines(self):
+        screen = Screen(["q"], width=46)
+        menu.Terminal(screen).view("Logs", "a" * 40 + "END")
+        self.assertIn("   " + "a" * 40 + "\n   END", screen.frames[0])
+
+    def live(self, base, **changes):
+        now = menu.time.time()
+        d = {"connected": True, "since": now - 8040, "ended": None, "handshake": now - 20, "last_data": now - 5,
+             "endpoint": "203.0.113.9:4000", "up": 3000, "down": 5000000, "start_up": 952, "start_down": 0,
+             "first_tracked": now - 90000, "up_rate": 0, "down_rate": 2048, **changes}
+        (Path(base) / "wireguard/devices.json").write_text(menu.json.dumps({"updated": now, "clients": {"phone": d}}))
+
+    def test_live_status_updates_while_the_page_is_open(self):
+        with tempfile.TemporaryDirectory() as base:
+            wg.save(base, self.cfg()); self.live(base)
+            screen = Screen([])
+            def keys():
+                self.live(base, connected=False)
+                raise curses.error("timeout")
+            events = iter([keys, lambda: "q"])
+            screen.get_wch = lambda: next(events)()
+            menu.App(menu.Terminal(screen), None, {"BASE": Path(base), "discover": self.clients}).live_status()
+        self.assertRegex(screen.frames[0], r"phone +● 2h 14m +4\.8 MB +2\.0 KB +↓ 2\.0 KB/s")
+        self.assertIn("○ Last seen 5s ago", screen.frames[1])
+
+    def test_device_and_home_pages_show_the_connection(self):
+        ui = SimpleNamespace(choose=Mock(return_value=None), notice="")
+        with tempfile.TemporaryDirectory() as base:
+            wg.save(base, self.cfg()); self.live(base)
+            app = menu.App(ui, None, {"BASE": Path(base), "discover": self.clients})
+            app.home(); app.device("phone")
+        home, device = [{r[1]: r[2] for r in c.args[1]} for c in ui.choose.call_args_list]
+        self.assertEqual(home["phone"], "● 2h 14m · NordVPN / Japan")
+        self.assertTrue(home["Live status"].startswith("1 of 1 connected"))
+        self.assertIn("Connected for 2h 14m", device["Status"])
+        self.assertEqual(device["Connected from"], "203.0.113.9:4000")
+
     def test_breadcrumb_drops_outer_pages_when_narrow(self):
         screen = Screen(["\x1b"], width=40)
         ui = menu.Terminal(screen)

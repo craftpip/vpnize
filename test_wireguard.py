@@ -1,3 +1,6 @@
+import os
+import sys
+import json
 import argparse
 import ipaddress
 import tempfile
@@ -204,6 +207,50 @@ class WireGuardTests(unittest.TestCase):
             self.assertIn(f"-A {wg.CHAIN} -s 10.77.0.2/32 -p tcp -m connmark ! --mark 0x2000000/0xf000000 -j REJECT --reject-with tcp-reset", second)
             cfg["clients"]["phone"]["dns"] = "9.9.9.9"          # DNS change bumps it too
             self.assertIn("0x3000000/0xf000000", marks(ctl, cmd)[0])
+
+    def test_track_records_sessions_and_keeps_totals_across_restarts(self):
+        cfg = {"clients": {"phone": {"public_key": "pk"}}}
+        def step(ctl, now, handshake, up, down):
+            dump = f"SECRET\tserver\t51820\toff\npk\t(none)\t203.0.113.9:4000\t10.77.0.2/32\t{handshake}\t{up}\t{down}\toff\n"
+            with patch.object(wg, "command", return_value=subprocess.CompletedProcess([], 0, dump, "")), \
+                    patch.object(wg.time, "time", return_value=now):
+                ctl.track(cfg)
+            text = (Path(ctl.base) / "wireguard/devices.json").read_text()
+            self.assertNotIn("SECRET", text)
+            return json.loads(text)["clients"]["phone"]
+        with tempfile.TemporaryDirectory() as base:
+            ctl = wg.Controller(base)
+            self.assertFalse(step(ctl, 1000, 0, 0, 0)["connected"])
+            d = step(ctl, 1002, 1001, 100, 400)
+            self.assertEqual((d["connected"], d["since"], d["down_rate"], d["endpoint"]), (True, 1002, 200, "203.0.113.9:4000"))
+            # Service restart: WireGuard counters and handshake start again, the session goes on.
+            ctl = wg.Controller(base)
+            d = step(ctl, 1010, 0, 10, 20)
+            self.assertEqual((d["connected"], d["since"], d["up"], d["down"]), (True, 1002, 110, 420))
+            d = step(ctl, 1300, 0, 10, 20)
+            self.assertEqual((d["connected"], d["ended"]), (False, 1010))
+            d = step(ctl, 1400, 1399, 15, 20)
+            self.assertEqual((d["since"], d["up"] - d["start_up"], d["up"]), (1400, 5, 115))
+
+    def test_track_ignores_traffic_from_before_it_started(self):
+        with tempfile.TemporaryDirectory() as base:
+            ctl = wg.Controller(base)
+            dump = "SECRET\tserver\t51820\toff\noff\t(none)\t203.0.113.9:1\tx\t500\t70\t80\t25\non\t(none)\t203.0.113.9:2\tx\t990\t70\t80\t25\n"
+            with patch.object(wg, "command", return_value=subprocess.CompletedProcess([], 0, dump, "")), \
+                    patch.object(wg.time, "time", return_value=1000):
+                ctl.track({"clients": {"away": {"public_key": "off"}, "here": {"public_key": "on"}}})
+            self.assertEqual((ctl.devices["away"]["connected"], ctl.devices["away"]["last_data"]), (False, None))
+            self.assertEqual((ctl.devices["here"]["start_down"], ctl.devices["here"]["down"]), (80, 80))
+
+    def test_commands_work_from_every_entry_point(self):
+        root = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as base:
+            wg.save(base, dict(self.config(), clients={}))
+            for start in ([str(root / "vpnize")], [str(root / "vpnize_cli.py")],
+                          ["-c", "import sys; sys.argv[0] = 'vpnize'; from vpnize_cli import main; main()"]):
+                p = subprocess.run([sys.executable, *start, "wireguard", "config"], cwd=root, text=True,
+                                   env=dict(os.environ, VPNIZE_HOME=base), capture_output=True)
+                self.assertEqual((p.returncode, "dns" in p.stdout), (0, True), p.stderr)
 
     def test_cli_parser(self):
         parser = argparse.ArgumentParser()

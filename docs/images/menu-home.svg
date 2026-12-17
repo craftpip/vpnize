@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 898 566" role="img" aria-label="vpnize home screen listing devices and VPN connections" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="14">
+<rect width="898" height="566" rx="10" fill="#1e2227"/>
+<circle cx="20" cy="18" r="5.5" fill="#ff5f57"/>
+<circle cx="38" cy="18" r="5.5" fill="#febc2e"/>
+<circle cx="56" cy="18" r="5.5" fill="#28c840"/>
+<text x="37.2" y="70.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#39c5bb" font-weight="700">VPNize</text>
+<text x="37.2" y="90.5" textLength="588.0" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">Your devices and their internet connections · settings open with Enter</text>
+<text x="37.2" y="110.5" textLength="814.8" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">─────────────────────────────────────────────────────────────────────────────────────────────────</text>
+<text x="54.0" y="150.5" textLength="100.8" lengthAdjust="spacingAndGlyphs" fill="#39c5bb">YOUR DEVICES</text>
+<rect x="28.8" y="156" width="840.0" height="20" fill="#1f6feb"/>
+<text x="37.2" y="170.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#ffffff" font-weight="700">› laptop</text>
+<text x="339.6" y="170.5" textLength="218.4" lengthAdjust="spacingAndGlyphs" fill="#ffffff" font-weight="700">● 2h 15m · NordVPN / Japan</text>
+<text x="54.0" y="190.5" textLength="117.6" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">living-room-tv</text>
+<text x="339.6" y="190.5" textLength="285.6" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">● 4h 16m · ProtonVPN / Switzerland</text>
+<text x="54.0" y="210.5" textLength="42.0" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">phone</text>
+<text x="339.6" y="210.5" textLength="193.2" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">● 41m · NordVPN / Japan</text>
+<text x="54.0" y="230.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">tablet</text>
+<text x="339.6" y="230.5" textLength="235.2" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">○ Device internet (LAN-only)</text>
+<text x="54.0" y="250.5" textLength="92.4" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">Live status</text>
+<text x="339.6" y="250.5" textLength="352.8" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">3 of 4 connected · time, traffic and speed</text>
+<text x="54.0" y="270.5" textLength="117.6" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">Manage devices</text>
+<text x="339.6" y="270.5" textLength="193.2" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">Add a phone or computer</text>
+<text x="54.0" y="290.5" textLength="126.0" lengthAdjust="spacingAndGlyphs" fill="#39c5bb">VPN CONNECTIONS</text>
+<text x="54.0" y="310.5" textLength="193.2" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">VPN 1 · NordVPN · Japan</text>
+<text x="339.6" y="310.5" textLength="168.0" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">● Up · 198.51.100.17</text>
+<text x="54.0" y="330.5" textLength="260.4" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">VPN 2 · ProtonVPN · Switzerland</text>
+<text x="339.6" y="330.5" textLength="168.0" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">● Up · 198.51.100.82</text>
+<text x="54.0" y="350.5" textLength="176.4" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">Create VPN connection</text>
+<text x="54.0" y="370.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#39c5bb">MANAGE</text>
+<text x="54.0" y="390.5" textLength="100.8" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">Applications</text>
+<text x="339.6" y="390.5" textLength="193.2" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">Attach, move and update</text>
+<text x="54.0" y="410.5" textLength="142.8" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">Provider accounts</text>
+<text x="54.0" y="430.5" textLength="134.4" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">WireGuard server</text>
+<text x="339.6" y="430.5" textLength="243.6" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">LAN, DNS and service settings</text>
+<text x="54.0" y="450.5" textLength="134.4" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">Overview &amp; tools</text>
+<text x="54.0" y="470.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">Quit</text>
+<text x="37.2" y="550.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">↑ ↓ move</text>
+<text x="129.6" y="550.5" textLength="100.8" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">Enter select</text>
+<text x="255.6" y="550.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">Esc back</text>
+<text x="348.0" y="550.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">/ search</text>
+<text x="440.4" y="550.5" textLength="92.4" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">q quit/back</text>
+</svg>

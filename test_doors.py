@@ -3,7 +3,7 @@ import runpy
 from types import SimpleNamespace
 import unittest
 
-g = runpy.run_path(str(Path(__file__).with_name("vpnize")))
+g = runpy.run_path(str(Path(__file__).with_name("vpnize_cli.py")))
 
 
 def ctr(cid, name, project=None, mode="bridge", nets=(), bindings=None, cmd=(), aliases=()):

@@ -6,7 +6,7 @@ import unittest
 class AppPortTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.api = runpy.run_path(str(Path(__file__).with_name("vpnize")))
+        cls.api = runpy.run_path(str(Path(__file__).with_name("vpnize_cli.py")))
 
     def sync(self, current, owned, desired, firewall):
         parse = self.api["parse_port"]

@@ -26,6 +26,9 @@ VPN_DNS = "vpn"
 # When settings change, connections from an older generation are reset, so apps reconnect
 # on the new route instead of carrying on through the old one.
 CONN_MASK = 0x0F000000
+# WireGuard has no "disconnected" event. An active device renews its handshake about every
+# two minutes, so one without a handshake for this many seconds counts as disconnected.
+ONLINE_SECONDS = 180
 
 
 def require(*cmds):
@@ -42,6 +45,13 @@ def command(*args, check=True, input=None):
         # Never include stdin: WireGuard keys are passed there.
         raise RuntimeError(f"{args[0]} failed: {p.stderr.strip()}")
     return p
+
+
+def authorize():
+    """Let sudo ask for a password once, in a terminal; the commands below then use `sudo -n`."""
+    if os.geteuid() and sys.stdin.isatty() and command("sudo", "-n", "true", check=False).returncode:
+        if subprocess.run(["sudo", "true"]).returncode:
+            raise RuntimeError("administrator rights are needed (sudo)")
 
 
 def private_write(path, text):
@@ -401,6 +411,8 @@ def cli(args, api):
         action = args.wg_action
         if action in ("create", "up"):
             require("sudo", "wg", "iptables", "iptables-restore", "nsenter")
+        if action in ("up", "down", "logs", "status") or (action == "create" and args.import_config):
+            authorize()
         if action is None or (action == "client" and args.client_action is None):
             from vpnize_menu import run_menu
             run_menu(args._menu_parser, api, ["wireguard"] + (["client"] if action == "client" else []))
@@ -456,9 +468,9 @@ def cli(args, api):
         api["fail"](str(e))
 
 
-def add_parser(sub):
+def add_parser(sub, api=None):
     p = sub.add_parser("wireguard", aliases=["wg"], help="WireGuard server and per-device VPN routing")
-    p.set_defaults(fn=lambda args, clients: cli(args, vars(sys.modules["__main__"])))
+    p.set_defaults(fn=lambda args, clients: cli(args, api))
     p.set_defaults(_menu_parser=p)
     s = p.add_subparsers(dest="wg_action")
     s.add_parser("menu", help="interactive device routing, LAN and DNS configuration").add_argument("name", nargs="?")
@@ -516,6 +528,9 @@ class Controller:
         self.last_policy = None
         self.lan_routes = {}
         self.generations = {}
+        self.devices = None  # connection records per device, see track()
+        self.counters = {}
+        self.tracked_at = None
 
     def persist(self):
         private_write(RUNTIME, json.dumps({"links": self.links, "peers": self.peers,
@@ -792,6 +807,60 @@ class Controller:
                                          "clients": status}, indent=2) + "\n")
         os.chmod(path, 0o644)
 
+    def track(self, cfg):
+        """Record who is connected, since when, and traffic, in wireguard/devices.json.
+
+        WireGuard's own counters restart at zero with the interface, so totals are summed here
+        and read back after a restart. "up" and "down" are from the device's point of view.
+        """
+        path = self.base / "wireguard" / "devices.json"
+        if self.devices is None:
+            try:
+                self.devices = json.loads(path.read_text())["clients"]
+            except (OSError, ValueError, KeyError):
+                self.devices = {}
+        now = time.time()
+        # The first line describes the server and holds its private key; skip it.
+        peers = {f[0]: f for f in (line.split("\t") for line in
+                 command("wg", "show", INTERFACE, "dump").stdout.splitlines()[1:])}
+        elapsed = now - self.tracked_at if self.tracked_at else None
+        devices, counters = {}, {}
+        for name, peer in cfg["clients"].items():
+            key = peer["public_key"]
+            old = self.devices.get(name, {})
+            d = {"connected": False, "since": None, "ended": None, "handshake": 0, "last_data": None,
+                 "endpoint": None, "up": 0, "down": 0, "start_up": 0, "start_down": 0,
+                 "first_tracked": now, **old, "up_rate": 0, "down_rate": 0}
+            before = d["up"], d["down"]
+            online = False
+            if key in peers:
+                endpoint, handshake, up, down = (peers[key][i] for i in (2, 4, 5, 6))
+                counters[key] = int(up), int(down)
+                last = self.counters.get(key, (0, 0))
+                added = [n - o if n >= o else n for n, o in zip(counters[key], last)]
+                d["up"] += added[0]
+                d["down"] += added[1]
+                d["handshake"] = max(d["handshake"], int(handshake))
+                if endpoint != "(none)":
+                    d["endpoint"] = endpoint
+                online = now - d["handshake"] < ONLINE_SECONDS
+                if not old:  # earlier traffic belongs to the total, not to this connection
+                    before = d["up"], d["down"]
+                if added[0] and online:
+                    d["last_data"] = now
+                if elapsed:
+                    d["up_rate"], d["down_rate"] = (round(n / elapsed) for n in added)
+            connected = online or now - d["handshake"] < ONLINE_SECONDS
+            if connected and not d["connected"]:
+                d.update(since=now, ended=None, start_up=before[0], start_down=before[1])
+            elif d["connected"] and not connected:
+                d["ended"] = d["last_data"] or d["handshake"]
+            d["connected"] = connected
+            devices[name] = d
+        self.devices, self.counters, self.tracked_at = devices, counters, now
+        private_write(path, json.dumps({"updated": now, "clients": devices}, indent=2) + "\n")
+        os.chmod(path, 0o644)
+
     def cleanup(self):
         # Remove ingress first, before removing fail-closed routes or firewall rules.
         command("ip", "link", "del", INTERFACE, check=False)
@@ -830,7 +899,13 @@ def daemon(base):
         while running:
             # Recorded before loading, so the menu knows when a saved change is live.
             stamp = config.stat().st_mtime
-            ctl.reconcile(load(base), stamp)
+            cfg = load(base)
+            ctl.reconcile(cfg, stamp)
+            try:
+                ctl.track(cfg)
+            except (RuntimeError, OSError, ValueError, IndexError, subprocess.SubprocessError) as e:
+                # Statistics must never interrupt routing.
+                print(f"device statistics unavailable: {e}", file=sys.stderr, flush=True)
             time.sleep(2)
     finally:
         ctl.cleanup()
